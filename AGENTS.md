@@ -23,7 +23,7 @@
 | `static/style.css` | 全部样式（CSS 变量主题、响应式）；历史更新以 `/* v1.x 新增 */` 区块追加在末尾 |
 | `installer.iss` | Inno Setup 6 脚本：`MyAppVersion`、`VersionInfoVersion`、`AppId={{8E3B7A36-…}`；`[Code]` 里有：探测上次安装位置 `DetectPreviousRoot()`（注册表 InstallLocation → 桌面快捷方式「小说精读器.lnk」）、`KillOrphanServers()`（清理残留 python server.py，否则词典被占用覆盖失败）、迁移旧数据 `MigrateData()`（%APPDATA%\NovelReader\data 与旧安装 data → 新 `data`，只补缺不覆盖）、向导自定义页选「上级文件夹」、`/PARENT=` 参数 |
 | `tools/build_dict.py` | `ecdict.csv` → `data/dictionary.sqlite`（`python tools/build_dict.py <csv> data/dictionary.sqlite`）；`tools/make_icon.py` 生成图标；`tools/ChineseSimplified.isl` Inno 中文语言包 |
-| `tests/` | `test_core.py`（纯函数）、`test_e2e.py`（假 AI + 假维基文库/Gutenberg/GitHub + 真 server 子进程）、`mock_ai.py`（UI/Electron 测试用 mock 服务，含 `/v1/models`、`/article.html`、`/ws_api`、`/gutenberg/*`、`/github/releases/latest`）、`ui_check.mjs`（无头 Edge + CDP 操作网页版）、`electron_check.mjs`（启动真实 Electron/打包 exe + CDP，`NR_EXE=...` 测打包版） |
+| `tests/` | `test_core.py`（纯函数）、`test_e2e.py`（假 AI + 假维基文库/Gutenberg/GitHub + 真 server 子进程）、`mock_ai.py`（UI/Electron 测试用 mock 服务，含 `/v1/models`、`/article.html`、`/ws_api`、`/gutenberg/*`、`/github/releases/latest`）、`ui_check.mjs`（无头 Edge + CDP 操作前端界面）、`electron_check.mjs`（启动真实 Electron/打包 exe + CDP，`NR_EXE=...` 测打包版） |
 
 ## 数据与配置格式
 

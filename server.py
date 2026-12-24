@@ -15,7 +15,6 @@ import threading
 import time
 import traceback
 import uuid
-import webbrowser
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +26,7 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.2.4"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.2.5"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 
@@ -1767,12 +1766,10 @@ def main():
     global DICT
     args = sys.argv[1:]
     port = 8765
-    open_browser = True
     for i, a in enumerate(args):
         if a == "--port" and i + 1 < len(args):
             port = int(args[i + 1])
-        elif a == "--no-browser":
-            open_browser = False
+        # 兼容旧参数：--no-browser 现在无作用（服务只给桌面窗口用，不会打开浏览器）
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
@@ -1786,13 +1783,10 @@ def main():
     httpd.daemon_threads = True
     url = f"http://127.0.0.1:{port}/"
     print("=" * 46)
-    print("  小说精读器 已启动")
-    print(f"  在浏览器打开: {url}")
+    print("  小说精读器 本地服务已启动")
+    print(f"  本地接口: {url}（仅供桌面窗口使用）")
     print(f"  数据目录: {DATA_DIR}")
-    print("  关闭这个窗口即可退出程序")
     print("=" * 46)
-    if open_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

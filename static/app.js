@@ -1578,6 +1578,23 @@ function recordLookup(word, display) {
   api('/api/stats/lookup', { word, display }).catch(() => {});
 }
 
+// ----- 词典释义排版：按词性分行（ECDICT 里是字面量 \n 或真实换行） -----
+function transLines(text) {
+  return String(text || '').replace(/\\r\\n|\\n/g, '\n').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+}
+function transHtml(text, fallback = '') {
+  const lines = transLines(text);
+  if (!lines.length) return fallback;
+  return lines.map((line) => {
+    const m = line.match(/^((?:[a-z]{1,5}\.\s*)+|\[[^\]]+\]\s*)(.+)$/);
+    if (m) return `<div class="tr-line"><span class="tr-pos">${esc(m[1].trim())}</span><span class="tr-body">${esc(m[2])}</span></div>`;
+    return `<div class="tr-line"><span class="tr-body">${esc(line)}</span></div>`;
+  }).join('');
+}
+function transOneLine(text) {
+  return transLines(text).join('；') || '—';
+}
+
 function renderWordPopup() {
   const p = R.popup;
   const pop = $('#word-pop');
@@ -1592,7 +1609,7 @@ function renderWordPopup() {
   (info.tag_names || []).forEach((t) => { if (!(info.target && t === examNm)) badges.push(`<span class="badge">${esc(t)}</span>`); });
   if (vocab) badges.push('<span class="badge ok">已在生词本</span>');
   const trans = info.translation
-    ? esc(info.translation)
+    ? transHtml(info.translation)
     : '<span class="muted">本地词典没有收录这个词。点下面的「AI 语境解读」看看它在句子里的意思。</span>';
   const defText = (info.definition || '').replace(/\\n/g, '\n');
   const sentenceHtml = highlightWord(p.sentence, p.display);
@@ -1861,7 +1878,7 @@ function topRowHtml(e, i, maxCount) {
       <span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span>
       <div class="rank-main">
         <div class="rank-word">${esc(e.display || e.word)} ${e.phonetic ? `<span class="rank-phon">/${esc(e.phonetic)}/</span>` : ''}</div>
-        <div class="rank-trans">${esc(e.translation || '—')}</div>
+        <div class="rank-trans">${esc(transOneLine(e.translation))}</div>
         <div class="rank-bar"><i style="width:${pct}%"></i></div>
       </div>
       <span class="rank-badge ${e.saved ? 'fam-' + (e.familiarity || 'new') : 'none'}">${e.saved ? '生词本 · ' + FAM_NAME[e.familiarity || 'new'] : '未收藏'}</span>
@@ -1873,7 +1890,7 @@ function recentRowHtml(e) {
   return `<div class="rank-item">
       <div class="rank-main">
         <div class="rank-word">${esc(e.display || e.word)} ${e.phonetic ? `<span class="rank-phon">/${esc(e.phonetic)}/</span>` : ''}</div>
-        <div class="rank-trans">${esc(e.translation || '—')}</div>
+        <div class="rank-trans">${esc(transOneLine(e.translation))}</div>
       </div>
       <span class="rank-badge ${e.saved ? 'fam-' + (e.familiarity || 'new') : 'none'}">${e.saved ? '生词本 · ' + FAM_NAME[e.familiarity || 'new'] : '未收藏'}</span>
       <div class="rank-side"><div class="rank-count">${e.count} 次</div><div class="rank-time">${timeAgo(e.last)}</div></div>
@@ -2032,7 +2049,7 @@ function vocabCard(w) {
       <span class="vc-badges">${(w.tag_names || []).map((t) => `<span class="badge">${esc(t)}</span>`).join('')}</span>
       <button class="icon-btn vc-del" data-act="vocab-del" title="从生词本删除">${ic('trash')}</button>
     </div>
-    <div class="vc-trans">${w.translation ? esc(w.translation) : '<span class="muted">（没有本地释义）</span>'}</div>
+    <div class="vc-trans">${w.translation ? transHtml(w.translation) : '<span class="muted">（没有本地释义）</span>'}</div>
     ${w.context_en ? `<div class="vc-ctx">
       <p class="vc-en">${highlightWord(w.context_en, w.display || w.word)}</p>
       ${w.context_zh ? `<p class="vc-zh">${esc(w.context_zh)}</p>` : ''}
@@ -2124,7 +2141,7 @@ function renderReview() {
     ${rv.revealed ? `<div class="rv-answer">
         <div class="rv-word">${esc(w.display || w.word)} <button class="icon-btn" data-say="${escAttr(w.word)}" title="朗读">${ic('volume')}</button></div>
         ${w.phonetic ? `<div class="rv-phon">/${esc(w.phonetic)}/</div>` : ''}
-        <div class="rv-trans">${esc(w.translation || '（无释义）')}</div>
+        <div class="rv-trans">${transHtml(w.translation, '（无释义）')}</div>
         ${w.context_zh ? `<div class="rv-zh">${esc(w.context_zh)}</div>` : ''}
       </div>
       <div class="rv-grade">
@@ -2512,7 +2529,7 @@ function storageTabHtml(st) {
     <p class="hint">书库、译文、生词本、学习统计、设置和 API Key 都保存在这一个总文件夹里。以后导入的书（包括粘贴文本创建的书）也都放到这里。</p>
     <div class="path-box"><span class="path-ic">${ic('folder')}</span><code id="storage-path">${esc(dir)}</code></div>
     <div class="row">
-      ${desktop ? `<button class="btn primary" data-act="storage-change">${ic('folder')} 更改位置…</button><button class="btn" data-act="storage-open">${ic('external')} 打开文件夹</button>` : '<span class="hint" style="margin:0">网页版的数据目录由启动参数决定；用桌面客户端可以在这里更改位置。</span>'}
+      ${desktop ? `<button class="btn primary" data-act="storage-change">${ic('folder')} 更改位置…</button><button class="btn" data-act="storage-open">${ic('external')} 打开文件夹</button>` : '<span class="hint" style="margin:0">数据目录由启动参数决定；用桌面客户端可以在这里更改位置。</span>'}
     </div>
     <p class="hint">更改位置时，会把现有的书库、生词本、统计和设置<b>复制</b>到新文件夹（旧位置的数据保留，相当于多一份备份；新位置已有同名文件时保留新位置的），之后后台服务自动重启并刷新页面。想换回去，再选回原来的文件夹即可。</p>
   </section>
@@ -2523,7 +2540,7 @@ function storageTabHtml(st) {
 }
 
 function aboutTabHtml(st) {
-  const runtime = window.novelDesktop ? `桌面客户端 · Electron ${esc(window.novelDesktop.version || '')}` : '浏览器网页版';
+  const runtime = window.novelDesktop ? `桌面客户端 · Electron ${esc(window.novelDesktop.version || '')}` : '本地桌面服务';
   const cur = st.app_version || '';
   const up = S.updateInfo;
   let upHtml = '';

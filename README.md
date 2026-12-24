@@ -63,7 +63,7 @@
 
 推荐使用标准安装程序（带向导、桌面快捷方式、卸载项）：
 
-1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.4.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
+1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.5.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
 2. 向导里选「上级文件夹」（默认 `D:\Software\Tools`，可点浏览修改）——安装程序会在里面创建 `NovelReader` 文件夹：
 
 ```
@@ -76,7 +76,7 @@ D:\Software\Tools\
 - 自动创建桌面快捷方式「小说精读器」；在 Windows「设置 → 应用」里可以卸载（卸载只删 `app`，**保留 `data`**）
 - 安装时会把 `%APPDATA%\NovelReader\data` 里已有的书库、生词本、统计、设置复制到新的 `data`（旧位置保留作备份）
 - **更新 / 重装**：再运行一次安装程序即可——会自动识别上次的安装位置并默认沿用，只替换 `app`，`data` 里的书和生词不动；程序正在运行时会提示先关闭
-- 静默安装（脚本用）：`NovelReader-Setup-1.2.4.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
+- 静默安装（脚本用）：`NovelReader-Setup-1.2.5.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
 
 **免安装方式**：克隆本仓库后运行根目录的 `启动.bat`（优先启动 `dist\NovelReader-win32-x64\NovelReader.exe`，否则用开发版 Electron）。这种方式数据在 `%APPDATA%\NovelReader\data`。
 
@@ -157,7 +157,7 @@ NovelReader/
 ```bash
 # 环境：Node.js 20+、Python 3.10+（Windows）
 npm install                                        # 安装 Electron（国内可加 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/）
-npx electron .                                     # 开发模式直接跑（也可以 python server.py --no-browser 后浏览器访问 127.0.0.1:8765）
+npx electron .                                     # 开发模式直接跑（桌面窗口）
 
 # 重新生成词典（可选）：下载 https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv
 python tools/build_dict.py <ecdict.csv> data/dictionary.sqlite
@@ -177,11 +177,11 @@ npx @electron/packager . NovelReader --platform=win32 --arch=x64 --icon=assets/i
 不需要额外测试框架，在项目根目录运行：
 
 ```bash
-python tests/test_core.py        # 44 项：导入解析、网页正文提取、Gutenberg 文本解析、提示词解析、词典难度与英文释义
+python tests/test_core.py        # 46 项：导入解析、网页正文提取、Gutenberg 文本解析、提示词解析、词典难度与英文释义
 python tests/test_e2e.py         # 138 项：假 AI 接口 + 假维基文库/Gutenberg/GitHub + 真服务全流程（含追更追加/去重、检查更新）
                                  #   （模型服务/同步模型/按书选择/翻译/失败重试/书库搜索/网页链接导入/公版书库下载/
                                  #    英文原版/阅读时长/词频排行/词典/统计/粘贴导入/存储/重启持久化）
-node tests/ui_check.mjs          # 70 项：无头 Edge 实际操作网页版（首页总览与统计/公版书库搜索加入/英文原版精读/追更追加/检查更新/
+node tests/ui_check.mjs          # 71 项：无头 Edge 实际操作界面（首页总览与统计/公版书库搜索加入/英文原版精读/追更追加/检查更新/
                                  #   阅读器导航/全屏样式/模型服务/考纲/存储/翻译/点词/英英释义/阅读外观/朗读/进度条/复习/添加书籍菜单/书库搜索跳段/网页链接导入）
 node tests/electron_check.mjs    # 20 项：真实桌面窗口（外壳、桥接、标题栏、主题、设置子页、存储位置切换、导入、阅读器）
 NR_EXE="dist/NovelReader-win32-x64/NovelReader.exe" node tests/electron_check.mjs   # 测打包后的 exe

@@ -76,6 +76,10 @@ _POS_RE = re.compile(r"^(?:[a-z]{1,5}\.\s*)+", re.I)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
+def _clean_multiline(text: str) -> str:
+    return (text or "").strip().replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n")
+
+
 def make_gloss(translation: str) -> str:
     """把 ECDICT 的长释义压成一小段行间注释，例如 'adv. 不情愿地, 勉强地' -> '不情愿地；勉强地'。"""
     if not translation:
@@ -146,12 +150,13 @@ class Dictionary:
         tr = ""
         for r in (base, row):
             if r is not None and (r["translation"] or "").strip():
-                tr = r["translation"].strip()
+                # ECDICT 的释义里词性分行是字面量的 \n（反斜杠+n），统一转成真实换行
+                tr = _clean_multiline(r["translation"])
                 break
         definition = ""
         for r in (base, row):
             if r is not None and (r["definition"] or "").strip():
-                definition = r["definition"].strip()
+                definition = _clean_multiline(r["definition"])
                 break
         phonetic = ""
         for r in (row, base):

@@ -285,6 +285,8 @@ async function main() {
     await waitFor(`!document.querySelector('#word-pop').hidden && !!document.querySelector('#word-pop .pop-word')`, 5000, 'word popup');
     const pop = await ev(`(() => { const p = document.querySelector('#word-pop'); return { word: p.querySelector('.pop-word').textContent, text: p.innerText }; })()`);
     check(`点词弹窗：${pop.word}（含超纲徽章、释义、原句）`, pop.text.includes('超纲词') && pop.text.includes('原句') && pop.text.includes('不情愿'), pop.text.slice(0, 160));
+    const trLayout = await ev(`(() => { const d = document.createElement('div'); d.innerHTML = transHtml('a. 大的, 崇高的\\nadv. 顺利地\\nn. 全部'); return { lines: d.querySelectorAll('.tr-line').length, pos: [...d.querySelectorAll('.tr-pos')].map((x) => x.textContent).join(','), raw: d.textContent.includes('\\n') }; })()`);
+    check('释义按词性分行排版（不再一溜到底）', trLayout.lines === 3 && trLayout.pos === 'a.,adv.,n.' && !trLayout.raw, JSON.stringify(trLayout));
     const def = await ev(`(() => { const d = document.querySelector('.pop-def'); return d ? { open: d.open, text: d.textContent } : null; })()`);
     check('弹窗有折叠的「英英释义」', !!def && !def.open && def.text.includes('英英释义'), JSON.stringify(def));
     if (def) {
