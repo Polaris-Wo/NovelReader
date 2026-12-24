@@ -1,0 +1,1635 @@
+# -*- coding: utf-8 -*-
+"""小说精读器 · 本地服务
+
+启动: python server.py [--port 8765] [--no-browser]
+纯 Python 标准库，无第三方依赖。数据全部保存在 ./data 目录。
+"""
+import base64
+import collections
+import copy
+import json
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+import uuid
+import webbrowser
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+import ai
+import dict_service
+import importer
+import online
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("NOVELREADER_DATA") or os.path.join(ROOT, "data")
+BOOKS_DIR = os.path.join(DATA_DIR, "books")
+STATIC_DIR = os.path.join(ROOT, "static")
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+VOCAB_PATH = os.path.join(DATA_DIR, "vocab.json")
+STATS_PATH = os.path.join(DATA_DIR, "stats.json")
+DICT_PATH = os.path.join(DATA_DIR, "dictionary.sqlite")
+if not os.path.exists(DICT_PATH):
+    DICT_PATH = os.path.join(ROOT, "data", "dictionary.sqlite")
+
+DEFAULT_CONFIG = {"exam": "cet4", "services": [], "active_service": None}
+
+# 常见服务商域名 -> 预设 key（用于把旧配置迁移成服务时识别服务商）
+PROVIDER_BASES = [
+    ("deepseek", "deepseek.com"),
+    ("siliconflow", "siliconflow.cn"),
+    ("qwen", "dashscope.aliyuncs.com"),
+    ("moonshot", "moonshot.cn"),
+    ("openai", "api.openai.com"),
+    ("openrouter", "openrouter.ai"),
+    ("ollama", "127.0.0.1:11434"),
+]
+
+PROVIDER_NAMES = {
+    "deepseek": "深度求索 DeepSeek", "siliconflow": "硅基流动 SiliconFlow", "qwen": "阿里云百炼 · 通义千问",
+    "moonshot": "月之暗面 Kimi", "openai": "OpenAI", "openrouter": "OpenRouter", "ollama": "Ollama 本地模型",
+}
+
+LOCK = threading.RLock()
+BOOKS = {}        # book_id -> book dict (内存缓存)
+JOBS = {}         # book_id -> 最近一次任务状态
+ACTIVE_JOB = {"book_id": None}
+ONLINE_JOBS = {}  # book_id -> 公版书库章节下载进度
+EXPLAIN_CACHE = {}
+DICT = None
+
+
+def now():
+    return time.time()
+
+
+# ---------------- 配置（模型服务可配置多个） ----------------
+
+def guess_provider(base_url: str) -> str:
+    b = (base_url or "").lower()
+    for key, token in PROVIDER_BASES:
+        if token in b:
+            return key
+    return "custom"
+
+
+def _normalize_service(s: dict) -> dict:
+    raw_models = s.get("models")
+    models = [str(x).strip() for x in raw_models if isinstance(x, str) and x.strip()][:200] if isinstance(raw_models, list) else []
+    model = str(s.get("model") or "").strip()
+    if model and model not in models:
+        models.insert(0, model)
+    if not model:
+        model = models[0] if models else ai.DEFAULT_MODEL
+        if model not in models:
+            models.insert(0, model)
+    return {
+        "id": str(s.get("id") or ("s" + uuid.uuid4().hex[:10])),
+        "name": str(s.get("name") or "模型服务")[:40],
+        "provider": str(s.get("provider") or "custom")[:20],
+        "base_url": str(s.get("base_url") or ai.DEFAULT_BASE).strip(),
+        "api_key": str(s.get("api_key") or "").strip(),
+        "model": model,
+        "models": models,
+        "temperature": s.get("temperature", 0.3),
+        "timeout": s.get("timeout", 180),
+        "created_at": s.get("created_at") or now(),
+        "updated_at": s.get("updated_at") or now(),
+    }
+
+
+def _normalize_config(saved) -> dict:
+    cfg = {"exam": "cet4", "services": [], "active_service": None}
+    if not isinstance(saved, dict):
+        return cfg
+    if saved.get("exam") in dict_service.EXAMS:
+        cfg["exam"] = saved["exam"]
+    if isinstance(saved.get("services"), list):
+        for s in saved["services"]:
+            if isinstance(s, dict) and s.get("id"):
+                cfg["services"].append(_normalize_service(s))
+        aid = saved.get("active_service")
+        ids = [s["id"] for s in cfg["services"]]
+        cfg["active_service"] = aid if aid in ids else (ids[0] if ids else None)
+    elif isinstance(saved.get("api"), dict):
+        # 旧版单接口配置 -> 迁移成一个模型服务（只保留填了 Key 的）
+        api = saved["api"]
+        key = str(api.get("api_key") or "").strip()
+        if key:
+            base = str(api.get("base_url") or ai.DEFAULT_BASE).strip()
+            prov = guess_provider(base)
+            svc = _normalize_service({
+                "id": "s_migrated", "name": PROVIDER_NAMES.get(prov, "默认服务"), "provider": prov,
+                "base_url": base, "api_key": key, "model": str(api.get("model") or ai.DEFAULT_MODEL).strip(),
+                "temperature": api.get("temperature", 0.3), "timeout": api.get("timeout", 180),
+            })
+            cfg["services"].append(svc)
+            cfg["active_service"] = svc["id"]
+    return cfg
+
+
+def load_config() -> dict:
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = None
+    return _normalize_config(saved)
+
+
+def save_config(cfg: dict):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    out = {
+        "exam": cfg.get("exam", "cet4"),
+        "active_service": cfg.get("active_service"),
+        "services": cfg.get("services", []),
+    }
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def find_service(cfg: dict, sid):
+    if not sid:
+        return None
+    for s in cfg.get("services", []):
+        if s.get("id") == sid:
+            return s
+    return None
+
+
+def resolve_service(cfg: dict, sid=None):
+    """按指定 id → 默认服务 → 第一个服务 的顺序取一个模型服务。"""
+    s = find_service(cfg, sid)
+    if s is not None:
+        return s
+    s = find_service(cfg, cfg.get("active_service"))
+    if s is not None:
+        return s
+    svcs = cfg.get("services") or []
+    return svcs[0] if svcs else None
+
+
+def public_service(s: dict) -> dict:
+    key = (s.get("api_key") or "").strip()
+    out = {k: s.get(k) for k in ("id", "name", "provider", "base_url", "model")}
+    out["models"] = list(s.get("models") or [s.get("model")])
+    out["has_key"] = bool(key)
+    if key:
+        out["key_hint"] = key[:3] + "…" + key[-4:] if len(key) > 8 else "已设置"
+    out["endpoint"] = ai.normalize_url(s.get("base_url", ""))
+    return out
+
+
+def public_config(cfg: dict) -> dict:
+    services = [public_service(s) for s in cfg.get("services", [])]
+    active = next((s for s in services if s["id"] == cfg.get("active_service")), None)
+    return {
+        "services": services,
+        "active_service": cfg.get("active_service"),
+        "active": active,          # 默认服务的公开信息（没有则为 None / null）
+        "exam": cfg["exam"],
+    }
+
+
+# ---------------- 书籍存取 ----------------
+
+def _book_path(book_id: str) -> str:
+    return os.path.join(BOOKS_DIR, book_id + ".json")
+
+
+def _atomic_write_json(path: str, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def save_book(book: dict):
+    book["updated_at"] = now()
+    _atomic_write_json(_book_path(book["id"]), book)
+
+
+def get_book(book_id: str) -> dict:
+    if not re.match(r"^b[0-9a-f]{6,}$", book_id or ""):
+        raise KeyError("书籍不存在")
+    if book_id in BOOKS:
+        return BOOKS[book_id]
+    path = _book_path(book_id)
+    if not os.path.exists(path):
+        raise KeyError("书籍不存在")
+    with open(path, encoding="utf-8") as f:
+        book = json.load(f)
+    BOOKS[book_id] = book
+    return book
+
+
+def list_book_ids():
+    if not os.path.isdir(BOOKS_DIR):
+        return []
+    ids = []
+    for name in os.listdir(BOOKS_DIR):
+        if name.startswith("b") and name.endswith(".json"):
+            ids.append(name[:-5])
+    return ids
+
+
+def book_lang(book: dict) -> str:
+    """zh = 中文书（可翻译）；en = 英文原版书（直接精读，不翻译）。"""
+    return "en" if book.get("lang") == "en" else "zh"
+
+
+def chapter_status(ch: dict, lang: str = "zh") -> str:
+    if lang == "en":
+        return "done" if (ch.get("paragraphs") or []) else "none"
+    en = ch.get("en")
+    ps = ch.get("paragraphs") or []
+    if not isinstance(en, list) or len(en) != len(ps) or all(e is None for e in en):
+        return "none"
+    if all(isinstance(e, str) and e.strip() for e in en):
+        return "done"
+    return "partial"
+
+
+def book_summary(book: dict) -> dict:
+    chapters = book.get("chapters", [])
+    lang = book_lang(book)
+    done = partial = 0
+    for ch in chapters:
+        st = chapter_status(ch, lang)
+        if st == "done":
+            done += 1
+        elif st == "partial":
+            partial += 1
+    job = JOBS.get(book["id"])
+    job_running = bool(job and job.get("status") == "running")
+    ojob = ONLINE_JOBS.get(book["id"])
+    return {
+        "id": book["id"],
+        "title": book.get("title", ""),
+        "author": book.get("author", ""),
+        "lang": lang,
+        "exam": book.get("exam", "cet4"),
+        "chapter_count": len(chapters),
+        "translated_count": done,
+        "partial_count": partial,
+        "last_chapter": book.get("last_chapter", 0),
+        "last_scroll": book.get("last_scroll", 0.0),
+        "last_read_at": book.get("last_read_at", 0),
+        "created_at": book.get("created_at", 0),
+        "updated_at": book.get("updated_at", 0),
+        "source_type": book.get("source_type", ""),
+        "glossary": book.get("glossary", ""),
+        "service_id": book.get("service_id", ""),
+        "job_running": job_running,
+        "online_job": ojob if (ojob and ojob.get("status") == "running") else None,
+        "total_chars": sum(len("".join(c.get("paragraphs", []))) for c in chapters),
+    }
+
+
+def chapter_view(book: dict, idx: int) -> dict:
+    chapters = book.get("chapters", [])
+    if idx < 0 or idx >= len(chapters):
+        raise KeyError("章节不存在")
+    ch = chapters[idx]
+    lang = book_lang(book)
+    return {
+        "index": idx,
+        "title": ch.get("title", ""),
+        "en_title": ch.get("en_title"),
+        "paragraphs": ch.get("paragraphs", []),
+        "en": ch.get("en") if isinstance(ch.get("en"), list) and len(ch.get("en") or []) == len(ch.get("paragraphs", [])) else None,
+        "status": chapter_status(ch, lang),
+        "exam": book.get("exam", "cet4"),
+        "lang": lang,
+    }
+
+
+# ---------------- 生词本 ----------------
+
+def load_vocab() -> list:
+    try:
+        with open(VOCAB_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_vocab(words: list):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    _atomic_write_json(VOCAB_PATH, words)
+
+
+# ---------------- 查词统计 ----------------
+
+def today_str(ts=None) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(ts if ts is not None else time.time()))
+
+
+def load_stats() -> dict:
+    try:
+        with open(STATS_PATH, encoding="utf-8") as f:
+            st = json.load(f)
+        if not isinstance(st, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        st = {}
+    st.setdefault("total_clicks", 0)
+    st.setdefault("lookups", {})
+    st.setdefault("daily", {})
+    rd = st.setdefault("reading", {"total": 0, "daily": {}, "books": {}})
+    if not isinstance(rd, dict):
+        st["reading"] = {"total": 0, "daily": {}, "books": {}}
+    else:
+        rd.setdefault("total", 0)
+        rd.setdefault("daily", {})
+        rd.setdefault("books", {})
+    return st
+
+
+def save_stats(st: dict):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    _atomic_write_json(STATS_PATH, st)
+
+
+def stats_on_vocab_change(word: str, added: bool = False, saved=None):
+    """生词本变化时同步到查词统计：新增记入当日新增数、标记 saved。调用方需持有 LOCK。"""
+    st = load_stats()
+    ent = st["lookups"].get(word)
+    if ent is None:
+        if saved is None:
+            return
+        ent = {"word": word, "display": word, "count": 0, "first": now(), "last": 0, "saved": False}
+        st["lookups"][word] = ent
+    if saved is not None:
+        ent["saved"] = bool(saved)
+    if added:
+        day = today_str()
+        d = st["daily"].setdefault(day, {"clicks": 0, "added": 0})
+        d["added"] = int(d.get("added") or 0) + 1
+    save_stats(st)
+
+
+def _make_snippet(text: str, terms: list, width: int = 44) -> str:
+    tl = text.lower()
+    pos = -1
+    for t in terms:
+        p = tl.find(t)
+        if p != -1 and (pos == -1 or p < pos):
+            pos = p
+    if pos == -1:
+        pos = 0
+    start = max(0, pos - width)
+    end = min(len(text), pos + width + len(terms[0]) + 12 if terms else pos + width)
+    s = text[start:end].replace("\n", " ").strip()
+    return ("…" if start > 0 else "") + s + ("…" if end < len(text) else "")
+
+
+def fetch_url_html(url: str, timeout: int = 25, max_bytes: int = 4 * 1024 * 1024):
+    """抓取网页 HTML（自动识别 utf-8 / gbk 等编码），返回 (最终地址, html 文本)。"""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(max_bytes)
+        ctype = resp.headers.get("Content-Type", "") or ""
+        final_url = resp.geturl()
+    enc = None
+    m = re.search(r"charset=([\w\-]+)", ctype, re.I)
+    if m:
+        enc = m.group(1)
+    if not enc:
+        m = re.search(rb"charset=[\"']?([\w\-]+)", raw[:4096], re.I)
+        if m:
+            enc = m.group(1).decode("ascii", "ignore")
+    html_text = None
+    if enc:
+        try:
+            html_text = raw.decode(enc, errors="replace")
+        except LookupError:
+            html_text = None
+    if html_text is None:
+        html_text = importer.decode_bytes(raw)
+    return final_url, html_text
+
+
+def _download_wikisource(book_id: str, subs: list):
+    """后台逐章下载维基文库的章节内容，写入书籍。"""
+    job = ONLINE_JOBS.get(book_id)
+    try:
+        for i, sub in enumerate(subs):
+            try:
+                paras = online.fetch_wikisource_chapter(sub["page"])
+            except Exception as e:  # noqa: BLE001
+                paras = []
+                if job is not None:
+                    job["last_error"] = str(e)
+            with LOCK:
+                try:
+                    book = get_book(book_id)
+                    if 0 <= i < len(book["chapters"]):
+                        book["chapters"][i]["paragraphs"] = paras
+                        book["chapters"][i]["title"] = sub["title"]
+                        save_book(book)
+                except Exception:  # noqa: BLE001
+                    pass
+                if job is not None:
+                    job["done"] = i + 1
+                    job["message"] = f"正在下载章节 {i + 1}/{len(subs)}"
+            time.sleep(0.12)
+        with LOCK:
+            try:
+                book = get_book(book_id)
+                empty = sum(1 for c in book["chapters"] if not c.get("paragraphs"))
+            except Exception:  # noqa: BLE001
+                empty = 0
+        if job is not None:
+            job["status"] = "done"
+            job["message"] = f"已下载 {len(subs)} 章" + (f"（其中 {empty} 章没抓到正文）" if empty else "")
+            job["finished"] = now()
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        if job is not None:
+            job["status"] = "error"
+            job["error"] = f"下载失败：{e}"
+            job["finished"] = now()
+
+
+def create_book(title: str, source_type: str, chapters: list, author: str = "", lang: str = "zh") -> dict:
+    """chapters: [{title, paragraphs}] -> 新建并保存一本书（调用方需持有 LOCK）。"""
+    cfg = load_config()
+    bid = "b" + uuid.uuid4().hex[:12]
+    book = {
+        "id": bid, "title": (title or "未命名书籍").strip()[:80], "author": author or "",
+        "lang": "en" if lang == "en" else "zh",
+        "source_type": source_type,
+        "exam": cfg.get("exam", "cet4"), "glossary": "", "service_id": "",
+        "created_at": now(), "updated_at": now(),
+        "last_chapter": 0, "last_scroll": 0.0, "last_read_at": 0,
+        "chapters": [{
+            "index": i, "title": (c.get("title") or f"第{i + 1}章")[:80],
+            "paragraphs": c["paragraphs"], "en": None, "en_title": None,
+        } for i, c in enumerate(chapters)],
+    }
+    os.makedirs(BOOKS_DIR, exist_ok=True)
+    BOOKS[bid] = book
+    save_book(book)
+    return book
+
+
+# ---------------- 翻译任务 ----------------
+
+def make_batches(ids: list, paras: list, max_chars: int = 1400, max_items: int = 12) -> list:
+    batches, cur, size = [], [], 0
+    for i in ids:
+        ln = len(paras[i])
+        if cur and (size + ln > max_chars or len(cur) >= max_items):
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(i)
+        size += ln
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def translate_items(api_cfg, exam, book_title, ch_title, glossary, prev_tail, items, want_title, job):
+    """把一批段落交给 AI 翻译。失败的段落自动重试、拆小再试。返回 (results, title_en, errors)。"""
+    queue = collections.deque([list(items)])
+    results, errors = {}, []
+    title_en = None
+    while queue and not job.get("cancel"):
+        batch = queue.popleft()
+        remaining = [it for it in batch if it["id"] not in results]
+        last_err = None
+        for attempt in range(3):
+            if job.get("cancel") or not remaining:
+                break
+            try:
+                msgs = ai.translation_messages(exam, book_title, ch_title, glossary, prev_tail,
+                                               remaining, bool(want_title and not title_en))
+                raw = ai.chat(api_cfg, msgs, max_tokens=4096)
+                t_en, got = ai.parse_translation_response(raw, [it["id"] for it in remaining])
+                if t_en and not title_en:
+                    title_en = t_en
+                results.update(got)
+                remaining = [it for it in remaining if it["id"] not in results]
+                last_err = None
+                if not remaining:
+                    break
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e) or e.__class__.__name__
+                job["last_error"] = last_err
+                if job.get("cancel"):
+                    break
+                time.sleep(0.8 + attempt * 0.9)
+        if remaining:
+            if len(remaining) > 1 and not job.get("cancel"):
+                mid = len(remaining) // 2
+                queue.appendleft(remaining[mid:])
+                queue.appendleft(remaining[:mid])
+                job["total_batches"] = job.get("total_batches", 0) + 1
+            else:
+                for it in remaining:
+                    errors.append({"id": it["id"], "error": last_err or "AI 没有返回这一段"})
+        job["done_batches"] = job.get("done_batches", 0) + 1
+        if job.get("chapter_progress") is not None:
+            job["chapter_progress"]["done_batches"] = job["done_batches"]
+    return results, title_en, errors
+
+
+def run_job(book_id: str, chapter_idxs: list, force: bool):
+    job = JOBS[book_id]
+    try:
+        cfg = load_config()
+        svc = resolve_service(cfg, job.get("service_id"))
+        if not svc or not (svc.get("api_key") or "").strip():
+            raise ai.AIError("还没有配置模型服务，请先到「设置 → 模型服务」里添加。")
+        api_cfg = dict(svc)
+        job["service_name"] = svc.get("name", "")
+        job["service_model"] = svc.get("model", "")
+        with LOCK:
+            book = get_book(book_id)
+            exam = book.get("exam") or cfg.get("exam") or "cet4"
+            book_title = book.get("title", "")
+            glossary = book.get("glossary", "") or ""
+            for idx in chapter_idxs:
+                ch = book["chapters"][idx]
+                if force or not isinstance(ch.get("en"), list) or len(ch["en"]) != len(ch["paragraphs"]):
+                    ch["en"] = [None] * len(ch["paragraphs"])
+                if force:
+                    ch["en_title"] = None
+            plan = []
+            for idx in chapter_idxs:
+                ch = book["chapters"][idx]
+                need = [i for i, e in enumerate(ch["en"]) if e is None]
+                if need:
+                    plan.append((idx, make_batches(need, ch["paragraphs"])))
+            job["total_batches"] = sum(len(b) for _, b in plan)
+            job["total_chapters"] = len(plan)
+            save_book(book)
+
+        if not plan:
+            job["status"] = "done"
+            job["message"] = "所有章节都已经翻译好了"
+            return
+
+        for idx, batches in plan:
+            if job.get("cancel"):
+                break
+            with LOCK:
+                ch = book["chapters"][idx]
+                zh = list(ch["paragraphs"])
+                ch_title = ch.get("title", "")
+                want_title = not ch.get("en_title")
+                if not isinstance(ch.get("en"), list) or len(ch["en"]) != len(zh):
+                    ch["en"] = [None] * len(zh)
+            job["current_chapter"] = idx
+            job["chapter_progress"] = {"index": idx, "done_batches": 0, "total_batches": len(batches)}
+            job["message"] = f"正在翻译：{ch_title}"
+
+            prev_tail = None
+            for b in batches:
+                if job.get("cancel"):
+                    break
+                items = [{"id": i, "zh": zh[i]} for i in b]
+                res, t_en, errs = translate_items(api_cfg, exam, book_title, ch_title, glossary,
+                                                  prev_tail, items, want_title, job)
+                with LOCK:
+                    for i, en in res.items():
+                        if 0 <= i < len(zh):
+                            ch["en"][i] = en
+                    if t_en and not ch.get("en_title"):
+                        ch["en_title"] = t_en
+                    job["failed"] = job.get("failed", 0) + len(errs)
+                    if errs and not job.get("last_error"):
+                        job["last_error"] = errs[0]["error"]
+                    for i in reversed(b):
+                        if res.get(i):
+                            prev_tail = res[i][-500:]
+                            break
+                    save_book(book)
+            with LOCK:
+                st = chapter_status(ch, book_lang(book))
+                if st == "done":
+                    job["completed_chapters"] = job.get("completed_chapters", 0) + 1
+                job["chapter_progress"] = None
+
+        if job.get("cancel"):
+            job["status"] = "cancelled"
+            job["message"] = "已取消，已翻译的部分已保存，可随时继续"
+        else:
+            job["status"] = "done"
+            failed = job.get("failed", 0)
+            msg = f"翻译完成：共 {job.get('completed_chapters', 0)} 章"
+            if failed:
+                msg += f"，有 {failed} 段失败（可再次点击翻译重试）"
+                if job.get("last_error"):
+                    msg += f"。原因：{job['last_error']}"
+            job["message"] = msg
+    except ai.AIError as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["message"] = str(e)
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        job["status"] = "error"
+        job["error"] = f"内部错误：{e}"
+        job["message"] = job["error"]
+    finally:
+        job["finished"] = now()
+        job["chapter_progress"] = None
+        if ACTIVE_JOB.get("book_id") == book_id:
+            ACTIVE_JOB["book_id"] = None
+
+
+def start_job(book_id: str, chapter_idxs: list, force: bool, service_id=None) -> dict:
+    with LOCK:
+        if ACTIVE_JOB.get("book_id"):
+            other = ACTIVE_JOB["book_id"]
+            j = JOBS.get(other)
+            if j and j.get("status") == "running":
+                raise RuntimeError("已有一个翻译任务在进行中，请等它结束或先取消")
+        book = get_book(book_id)
+        n = len(book.get("chapters", []))
+        idxs = sorted({int(i) for i in chapter_idxs if 0 <= int(i) < n})
+        if not idxs:
+            raise RuntimeError("没有需要翻译的章节")
+        job = {
+            "book_id": book_id, "status": "running", "total_batches": 0, "done_batches": 0,
+            "total_chapters": 0, "completed_chapters": 0, "current_chapter": None,
+            "chapter_progress": None, "message": "准备中…", "error": "", "last_error": "",
+            "failed": 0, "cancel": False, "started": now(), "finished": None,
+            "chapter_idxs": idxs, "service_id": service_id, "service_name": "", "service_model": "",
+        }
+        JOBS[book_id] = job
+        ACTIVE_JOB["book_id"] = book_id
+    t = threading.Thread(target=run_job, args=(book_id, idxs, force), daemon=True)
+    t.start()
+    return job
+
+
+# ---------------- HTTP ----------------
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "NovelReader/1.0"
+
+    def log_message(self, fmt, *args):  # 安静一点，只打印错误
+        pass
+
+    # ---- helpers ----
+    def _send(self, code: int, body: bytes, ctype: str, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def json_out(self, obj, code: int = 200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(code, body, "application/json; charset=utf-8")
+
+    def error(self, msg: str, code: int = 400):
+        self.json_out({"error": msg}, code)
+
+    def read_json(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        if length > 300 * 1024 * 1024:
+            raise ValueError("文件太大了")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise ValueError("请求格式错误")
+        return data if isinstance(data, dict) else {}
+
+    # ---- routing ----
+    def do_GET(self):
+        try:
+            path = urlparse(self.path).path
+            if path.startswith("/api/"):
+                self.handle_api_get(path)
+            else:
+                self.serve_static(path)
+        except BrokenPipeError:
+            pass
+        except KeyError as e:
+            self.error(str(e).strip("'"), 404)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            try:
+                self.error(f"服务器内部错误：{e}", 500)
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            path = urlparse(self.path).path
+            if path.startswith("/api/"):
+                self.handle_api_post(path)
+            else:
+                self.error("Not found", 404)
+        except BrokenPipeError:
+            pass
+        except KeyError as e:
+            self.error(str(e).strip("'"), 404)
+        except ValueError as e:
+            self.error(str(e), 400)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            try:
+                self.error(f"服务器内部错误：{e}", 500)
+            except Exception:
+                pass
+
+    def serve_static(self, path: str):
+        if path in ("/", ""):
+            path = "/index.html"
+        rel = path.lstrip("/")
+        full = os.path.normpath(os.path.join(STATIC_DIR, rel))
+        if not full.startswith(STATIC_DIR + os.sep) and full != STATIC_DIR:
+            return self.error("Forbidden", 403)
+        if not os.path.isfile(full):
+            # SPA 回退
+            full = os.path.join(STATIC_DIR, "index.html")
+        ext = os.path.splitext(full)[1].lower()
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".ico": "image/x-icon",
+        }.get(ext, "application/octet-stream")
+        with open(full, "rb") as f:
+            body = f.read()
+        self._send(200, body, ctype)
+
+    # ---- GET API ----
+    def handle_api_get(self, path: str):
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/chapter/(\d+)$", path)
+        if m:
+            with LOCK:
+                book = get_book(m.group(1))
+                view = chapter_view(book, int(m.group(2)))
+            return self.json_out(view)
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/job$", path)
+        if m:
+            job = JOBS.get(m.group(1))
+            return self.json_out({"job": job})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)$", path)
+        if m:
+            with LOCK:
+                book = get_book(m.group(1))
+                summary = book_summary(book)
+                chapters = [{
+                    "index": i,
+                    "title": ch.get("title", ""),
+                    "en_title": ch.get("en_title"),
+                    "status": chapter_status(ch),
+                    "para_count": len(ch.get("paragraphs", [])),
+                } for i, ch in enumerate(book.get("chapters", []))]
+            return self.json_out({"book": summary, "chapters": chapters, "online_job": ONLINE_JOBS.get(m.group(1))})
+
+        m = re.match(r"^/api/online/job/(b[0-9a-f]+)$", path)
+        if m:
+            return self.json_out({"job": ONLINE_JOBS.get(m.group(1))})
+
+        if path == "/api/state":
+            cfg = load_config()
+            with LOCK:
+                books = []
+                for bid in list_book_ids():
+                    try:
+                        books.append(book_summary(get_book(bid)))
+                    except Exception:
+                        continue
+                books.sort(key=lambda b: b.get("last_read_at") or b.get("created_at") or 0, reverse=True)
+                job = None
+                if ACTIVE_JOB.get("book_id"):
+                    job = JOBS.get(ACTIVE_JOB["book_id"])
+                vocab = load_vocab()
+            return self.json_out({
+                "config": public_config(cfg),
+                "exams": dict_service.public_exams(),
+                "books": books,
+                "vocab_count": len(vocab),
+                "active_job": job,
+                "dict_count": DICT.count() if DICT else 0,
+                "data_dir": DATA_DIR,
+            })
+
+        if path == "/api/vocab":
+            with LOCK:
+                words = load_vocab()
+            return self.json_out({"words": words})
+
+        if path == "/api/stats":
+            exam = load_config()["exam"]
+            with LOCK:
+                st = load_stats()
+                words = load_vocab()
+                known_books = {}
+                for bid_ in list_book_ids():
+                    try:
+                        known_books[bid_] = get_book(bid_).get("title", "")
+                    except Exception:  # noqa: BLE001
+                        pass
+            vocab_map = {w.get("word"): w for w in words}
+            lookups = st.get("lookups") or {}
+
+            def enrich(e, count=None):
+                w = e.get("word", "")
+                info = DICT.lookup(w, exam)
+                v = vocab_map.get(w)
+                trans = (info.get("translation") or "").split("\n")[0][:44]
+                return {
+                    "word": w, "display": e.get("display") or w,
+                    "count": int(count if count is not None else (e.get("count") or 0)),
+                    "total": int(e.get("count") or 0),
+                    "last": e.get("last", 0), "first": e.get("first", 0),
+                    "saved": bool(v), "familiarity": v["familiarity"] if v else None,
+                    "phonetic": info.get("phonetic", ""), "translation": trans,
+                    "tag_names": info.get("tag_names", []),
+                }
+
+            nowt = time.time()
+            today = today_str(nowt)
+
+            def range_count(e, days):
+                if days is None:
+                    return int(e.get("count") or 0)
+                cutoff = today_str(nowt - days * 86400)
+                dd = e.get("daily") if isinstance(e.get("daily"), dict) else {}
+                return sum(int(v or 0) for d, v in dd.items() if d >= cutoff)
+
+            top = {}
+            for key, days in (("all", None), ("30d", 30), ("7d", 7)):
+                items = [(range_count(e, days), e) for e in lookups.values()]
+                items = [x for x in items if x[0] > 0]
+                items.sort(key=lambda x: (-x[0], -float(x[1].get("last") or 0)))
+                top[key] = [enrich(e, cnt) for cnt, e in items[:60]]
+            recent = sorted(lookups.values(), key=lambda e: -float(e.get("last") or 0))[:30]
+
+            reading = st.get("reading") if isinstance(st.get("reading"), dict) else {}
+            rd_total = int(reading.get("total") or 0)
+            rd_daily = reading.get("daily") if isinstance(reading.get("daily"), dict) else {}
+            rd_books = reading.get("books") if isinstance(reading.get("books"), dict) else {}
+            daily = []
+            for i in range(13, -1, -1):
+                day = today_str(nowt - i * 86400)
+                dd = (st.get("daily") or {}).get(day) or {}
+                daily.append({"date": day, "clicks": int(dd.get("clicks") or 0), "added": int(dd.get("added") or 0),
+                              "seconds": int(rd_daily.get(day) or 0)})
+
+            def active(day):
+                dd = (st.get("daily") or {}).get(day) or {}
+                return int(dd.get("clicks") or 0) > 0 or int(rd_daily.get(day) or 0) >= 60
+
+            streak = 0
+            i = 0 if active(today) else 1
+            while active(today_str(nowt - i * 86400)):
+                streak += 1
+                i += 1
+            week_ago = nowt - 7 * 86400
+            vstat = {"total": len(words), "new": 0, "fuzzy": 0, "known": 0, "added_today": 0, "added_7d": 0, "reviewed": 0}
+            for w in words:
+                fam = w.get("familiarity", "new")
+                if fam in vstat:
+                    vstat[fam] += 1
+                added_at = w.get("added_at") or 0
+                if added_at and today_str(added_at) == today:
+                    vstat["added_today"] += 1
+                if added_at >= week_ago:
+                    vstat["added_7d"] += 1
+                if (w.get("review_count") or 0) > 0:
+                    vstat["reviewed"] += 1
+            rd_books_list = sorted(
+                [{"book_id": bid_, "title": known_books.get(bid_, "（已删除的书）"), "seconds": int(sec or 0)}
+                 for bid_, sec in rd_books.items()],
+                key=lambda x: -x["seconds"])[:6]
+            return self.json_out({
+                "total_clicks": int(st.get("total_clicks") or 0),
+                "unique_words": len(lookups),
+                "today_clicks": daily[-1]["clicks"],
+                "streak_days": streak,
+                "daily": daily,
+                "top_words": top["all"],
+                "top": top,
+                "recent": [enrich(e) for e in recent],
+                "vocab": vstat,
+                "reading": {"total": rd_total, "today": int(rd_daily.get(today) or 0),
+                            "daily": [{"date": d["date"], "seconds": d["seconds"]} for d in daily],
+                            "books": rd_books_list},
+            })
+
+        if path == "/api/storage":
+            def dir_size(path_):
+                if os.path.isfile(path_):
+                    try:
+                        return os.path.getsize(path_), 1
+                    except OSError:
+                        return 0, 0
+                total = 0
+                count = 0
+                if os.path.isdir(path_):
+                    for root, _dirs, files in os.walk(path_):
+                        for fn in files:
+                            try:
+                                total += os.path.getsize(os.path.join(root, fn))
+                                count += 1
+                            except OSError:
+                                pass
+                return total, count
+
+            books_bytes, books_files = dir_size(BOOKS_DIR)
+            vocab_bytes, _ = dir_size(VOCAB_PATH)
+            stats_bytes, _ = dir_size(STATS_PATH)
+            config_bytes, _ = dir_size(CONFIG_PATH)
+            return self.json_out({
+                "data_dir": DATA_DIR,
+                "books_count": books_files, "books_bytes": books_bytes,
+                "vocab_bytes": vocab_bytes, "stats_bytes": stats_bytes, "config_bytes": config_bytes,
+                "dict_bytes": os.path.getsize(DICT_PATH) if os.path.exists(DICT_PATH) else 0,
+                "dict_count": DICT.count() if DICT else 0,
+            })
+
+        return self.error("Not found", 404)
+
+    # ---- POST API ----
+    def handle_api_post(self, path: str):
+        if path == "/api/services/sync_models":
+            body = self.read_json()
+            with LOCK:
+                cfg = load_config()
+                base = find_service(cfg, body.get("service_id")) if body.get("service_id") else None
+            api_cfg = dict(base) if base else {}
+            if body.get("base_url"):
+                api_cfg["base_url"] = str(body["base_url"]).strip()
+            if body.get("api_key"):
+                api_cfg["api_key"] = str(body["api_key"]).strip()
+            if not api_cfg.get("base_url"):
+                return self.json_out({"ok": False, "error": "请先填写接口地址"})
+            if not (api_cfg.get("api_key") or "").strip():
+                return self.json_out({"ok": False, "error": "请先填写 API 密钥"})
+            try:
+                models = ai.list_models(api_cfg)
+                return self.json_out({"ok": True, "models": models, "url": ai.models_url(api_cfg["base_url"])})
+            except ai.AIError as e:
+                return self.json_out({"ok": False, "error": str(e)})
+
+        if path == "/api/services/save":
+            body = self.read_json()
+            with LOCK:
+                cfg = load_config()
+                sid = str(body.get("id") or "").strip()
+                name = str(body.get("name") or "").strip()[:40]
+                provider = str(body.get("provider") or "custom").strip()[:20] or "custom"
+                base_url = str(body.get("base_url") or "").strip()
+                model = str(body.get("model") or "").strip()
+                key = str(body.get("api_key") or "").strip()
+                raw_models = body.get("models")
+                cleaned_models = None
+                if isinstance(raw_models, list):
+                    cleaned_models = [str(x).strip() for x in raw_models if isinstance(x, str) and x.strip()][:200]
+                if not base_url:
+                    return self.error("请填写接口地址")
+                if not re.match(r"^https?://", base_url, re.I):
+                    return self.error("接口地址需要以 http:// 或 https:// 开头")
+                existing = find_service(cfg, sid)
+                if existing is not None:
+                    if name:
+                        existing["name"] = name
+                    existing["provider"] = provider
+                    existing["base_url"] = base_url
+                    if cleaned_models:
+                        existing["models"] = cleaned_models
+                    if model:
+                        existing["model"] = model
+                    if not existing.get("model") and existing.get("models"):
+                        existing["model"] = existing["models"][0]
+                    if existing.get("model") and existing["model"] not in existing["models"]:
+                        existing["models"].insert(0, existing["model"])
+                    if key:
+                        existing["api_key"] = key
+                    existing["updated_at"] = now()
+                    svc = existing
+                else:
+                    models_list = cleaned_models or ([model] if model else [])
+                    model_final = model or (models_list[0] if models_list else "")
+                    if not model_final:
+                        return self.error("请先点「同步模型」并勾选至少一个模型，或手动输入模型名")
+                    if model_final not in models_list:
+                        models_list.insert(0, model_final)
+                    local = bool(re.match(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?(/|$)", base_url, re.I))
+                    if not key:
+                        if not local:
+                            return self.error("请填写 API 密钥")
+                        key = "ollama"
+                    svc = _normalize_service({
+                        "id": "s" + uuid.uuid4().hex[:10], "name": name or "模型服务", "provider": provider,
+                        "base_url": base_url, "api_key": key, "model": model_final, "models": models_list,
+                    })
+                    cfg["services"].append(svc)
+                if body.get("make_active") or not cfg.get("active_service"):
+                    cfg["active_service"] = svc["id"]
+                save_config(cfg)
+                pub = public_config(cfg)
+            return self.json_out({"ok": True, "service": public_service(svc), "config": pub})
+
+        if path == "/api/services/delete":
+            body = self.read_json()
+            sid = str(body.get("id") or "")
+            with LOCK:
+                cfg = load_config()
+                if find_service(cfg, sid) is None:
+                    return self.error("模型服务不存在", 404)
+                cfg["services"] = [x for x in cfg["services"] if x["id"] != sid]
+                if cfg.get("active_service") == sid:
+                    cfg["active_service"] = cfg["services"][0]["id"] if cfg["services"] else None
+                save_config(cfg)
+                pub = public_config(cfg)
+            return self.json_out({"ok": True, "config": pub})
+
+        if path == "/api/services/active":
+            body = self.read_json()
+            sid = str(body.get("id") or "")
+            with LOCK:
+                cfg = load_config()
+                if find_service(cfg, sid) is None:
+                    return self.error("模型服务不存在", 404)
+                cfg["active_service"] = sid
+                save_config(cfg)
+                pub = public_config(cfg)
+            return self.json_out({"ok": True, "config": pub})
+
+        if path == "/api/config":
+            # 现在只用来改默认考纲；同时兼容旧版 {"api": {...}} 写法（迁移为默认模型服务）
+            body = self.read_json()
+            with LOCK:
+                cfg = load_config()
+                api = body.get("api")
+                if isinstance(api, dict):
+                    svc = find_service(cfg, cfg.get("active_service"))
+                    if svc is None:
+                        key = str(api.get("api_key") or "").strip()
+                        if key:
+                            base = str(api.get("base_url") or ai.DEFAULT_BASE).strip()
+                            svc = _normalize_service({
+                                "id": "s" + uuid.uuid4().hex[:10], "name": "默认服务",
+                                "provider": guess_provider(base), "base_url": base, "api_key": key,
+                                "model": str(api.get("model") or ai.DEFAULT_MODEL).strip(),
+                            })
+                            cfg["services"].append(svc)
+                            cfg["active_service"] = svc["id"]
+                    else:
+                        for k in ("base_url", "model", "temperature", "timeout"):
+                            if k in api and api[k] is not None and str(api[k]).strip() != "":
+                                svc[k] = api[k]
+                        if api.get("api_key"):
+                            svc["api_key"] = str(api["api_key"]).strip()
+                        if api.get("clear_key"):
+                            svc["api_key"] = ""
+                        svc["updated_at"] = now()
+                if body.get("exam") in dict_service.EXAMS:
+                    cfg["exam"] = body["exam"]
+                save_config(cfg)
+                pub = public_config(cfg)
+            return self.json_out({"ok": True, "config": pub})
+
+        if path == "/api/test_api":
+            body = self.read_json()
+            with LOCK:
+                cfg = load_config()
+                base = find_service(cfg, body.get("service_id")) if body.get("service_id") else resolve_service(cfg)
+            api_cfg = dict(base) if base else {}
+            for k in ("base_url", "model"):
+                if body.get(k):
+                    api_cfg[k] = str(body[k]).strip()
+            if body.get("api_key"):
+                api_cfg["api_key"] = str(body["api_key"]).strip()
+            if not api_cfg.get("base_url") or not api_cfg.get("model"):
+                return self.json_out({"ok": False, "error": "请先填好接口地址和模型名称"})
+            if not (api_cfg.get("api_key") or "").strip():
+                return self.json_out({"ok": False, "error": "请填写 API 密钥"})
+            try:
+                reply = ai.chat(api_cfg, ai.TEST_MESSAGES, max_tokens=20, temperature=0, timeout=40)
+                return self.json_out({"ok": True, "reply": reply.strip()[:40], "url": ai.normalize_url(api_cfg.get("base_url", ""))})
+            except ai.AIError as e:
+                return self.json_out({"ok": False, "error": str(e), "url": ai.normalize_url(api_cfg.get("base_url", ""))})
+
+        if path == "/api/import":
+            body = self.read_json()
+            files_in = body.get("files") or []
+            if not files_in:
+                raise ValueError("没有收到文件")
+            files = []
+            for f in files_in[:500]:
+                name = str(f.get("name") or "未命名")
+                rel = str(f.get("path") or "") or None
+                try:
+                    data = base64.b64decode(f.get("data_b64") or "")
+                except Exception:
+                    raise ValueError(f"文件 {name} 读取失败")
+                if len(data) > 120 * 1024 * 1024:
+                    raise ValueError(f"文件 {name} 太大了")
+                files.append((name, rel, data))
+            parsed = importer.parse_upload(files)
+            chapters = [c for c in parsed.get("chapters", []) if c.get("paragraphs")]
+            if not chapters:
+                raise ValueError("没有从文件里解析出章节。请确认是 .txt / .md / .epub，且包含正文文字。")
+            with LOCK:
+                book = create_book(parsed.get("title") or "未命名书籍",
+                                   files[0][0].rsplit(".", 1)[-1].lower(), chapters, parsed.get("author", ""))
+                summary = book_summary(book)
+            return self.json_out({"ok": True, "book": summary})
+
+        if path == "/api/import_text":
+            body = self.read_json()
+            text = str(body.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+            if len(text.strip()) < 10:
+                raise ValueError("内容太短了，至少粘贴一段正文")
+            if len(text) > 3000000:
+                raise ValueError("内容太长了（超过 300 万字符），请分次粘贴")
+            chapters = importer.split_text_into_chapters(text)
+            chapters = [c for c in chapters if c.get("paragraphs")]
+            if not chapters:
+                raise ValueError("没有解析出正文内容")
+            title = str(body.get("title") or "").strip()[:80] or ("粘贴文本 " + time.strftime("%m-%d %H:%M"))
+            with LOCK:
+                book = create_book(title, "paste", chapters)
+                summary = book_summary(book)
+            return self.json_out({"ok": True, "book": summary})
+
+        if path == "/api/search":
+            body = self.read_json()
+            q = str(body.get("query") or "").strip()[:80]
+            try:
+                limit = max(1, min(120, int(body.get("limit") or 60)))
+            except (TypeError, ValueError):
+                limit = 60
+            terms = [t for t in q.lower().split() if t][:5]
+            if not terms:
+                return self.json_out({"query": q, "total": 0, "results": []})
+            q_ascii = all(ord(c) < 128 for c in q)
+            results = []
+            total = 0
+
+            def add(item):
+                nonlocal total
+                total += 1
+                if len(results) < limit:
+                    results.append(item)
+
+            with LOCK:
+                for bid in list_book_ids():
+                    try:
+                        book = get_book(bid)
+                    except Exception:
+                        continue
+                    b_title = book.get("title", "")
+                    b_l = b_title.lower()
+                    if all(t in b_l for t in terms):
+                        add({"book_id": bid, "book_title": b_title, "chapter_index": -1, "chapter_title": "",
+                             "para_index": -1, "field": "book", "snippet": b_title, "snippet_zh": ""})
+                    for ci, ch in enumerate(book.get("chapters", [])):
+                        c_title = ch.get("title", "")
+                        c_l = c_title.lower()
+                        if all(t in c_l for t in terms):
+                            add({"book_id": bid, "book_title": b_title, "chapter_index": ci, "chapter_title": c_title,
+                                 "para_index": -1, "field": "chapter", "snippet": c_title, "snippet_zh": ""})
+                        paras = ch.get("paragraphs") or []
+                        en_list = ch.get("en") if isinstance(ch.get("en"), list) else []
+                        per_book = 0
+                        for pi, zh in enumerate(paras):
+                            en = en_list[pi] if pi < len(en_list) and isinstance(en_list[pi], str) else ""
+                            zh_l = zh.lower()
+                            en_l = en.lower()
+                            zh_hit = all(t in zh_l for t in terms)
+                            en_hit = bool(en) and all(t in en_l for t in terms)
+                            if not (zh_hit or en_hit):
+                                continue
+                            total += 1
+                            if len(results) >= limit or per_book >= 12:
+                                continue
+                            per_book += 1
+                            prefer_en = en_hit and (not zh_hit or q_ascii)
+                            if prefer_en:
+                                results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
+                                                "chapter_title": c_title, "para_index": pi, "field": "en",
+                                                "snippet": _make_snippet(en, terms), "snippet_zh": zh[:90]})
+                            else:
+                                results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
+                                                "chapter_title": c_title, "para_index": pi, "field": "zh",
+                                                "snippet": _make_snippet(zh, terms), "snippet_zh": ""})
+            return self.json_out({"query": q, "total": total, "results": results})
+
+        if path == "/api/import_url":
+            body = self.read_json()
+            url = str(body.get("url") or "").strip()
+            if not re.match(r"^https?://[^\s]+$", url, re.I):
+                raise ValueError("请输入以 http:// 或 https:// 开头的网页地址")
+            try:
+                final_url, html_text = fetch_url_html(url)
+            except urllib.error.HTTPError as e:
+                raise ValueError(f"网页打不开（HTTP {e.code}），请确认链接是否正确、是否需要登录")
+            except Exception as e:  # noqa: BLE001
+                raise ValueError(f"网页打不开：{e}")
+            art = importer.extract_article(html_text)
+            paras = [p for p in art["paragraphs"] if p.strip()]
+            if not paras:
+                raise ValueError("没有从该网页提取到正文（可能需要登录，或内容由 JavaScript 动态加载）。可以试试在浏览器里复制正文，用「粘贴文本」导入")
+            book_title = (str(body.get("title") or "").strip() or art.get("h1") or art.get("title") or urlparse(final_url).netloc)[:80]
+            chapter_title = (art.get("h1") or book_title or "正文")[:80]
+            with LOCK:
+                book = create_book(book_title, "url", [{"title": chapter_title, "paragraphs": paras}])
+                summary = book_summary(book)
+            return self.json_out({"ok": True, "book": summary, "paragraphs": len(paras), "source_url": final_url})
+
+        if path == "/api/online/search":
+            body = self.read_json()
+            q = str(body.get("query") or "").strip()[:60]
+            source = str(body.get("source") or "all")
+            if not q:
+                return self.json_out({"query": q, "results": [], "errors": {}})
+            results, errors = [], {}
+            if source in ("all", "wikisource"):
+                try:
+                    results.extend(online.search_wikisource(q, 10))
+                except Exception as e:  # noqa: BLE001
+                    errors["wikisource"] = str(e) or "搜索失败"
+            if source in ("all", "gutenberg"):
+                try:
+                    results.extend(online.search_gutenberg(q, 10))
+                except Exception as e:  # noqa: BLE001
+                    errors["gutenberg"] = str(e) or "搜索失败"
+            return self.json_out({"query": q, "results": results, "errors": errors})
+
+        if path == "/api/online/add":
+            body = self.read_json()
+            source = str(body.get("source") or "")
+            rid = str(body.get("id") or "").strip()[:200]
+            if not rid:
+                return self.error("缺少作品标识")
+            if source == "wikisource":
+                try:
+                    work = online.fetch_wikisource(rid)
+                except online.OnlineError as e:
+                    return self.error(f"维基文库抓取失败：{e}")
+                if work["pending"]:
+                    subs = work["pending"]
+                    with LOCK:
+                        book = create_book(work["title"], "wikisource", [{"title": x["title"], "paragraphs": []} for x in subs])
+                        bid_ = book["id"]
+                        ONLINE_JOBS[bid_] = {"status": "running", "done": 0, "total": len(subs), "error": "",
+                                             "message": "正在从维基文库下载章节…", "started": now(), "finished": None}
+                        summary = book_summary(book)
+                    threading.Thread(target=_download_wikisource, args=(bid_, subs), daemon=True).start()
+                    return self.json_out({"ok": True, "book": summary, "job": dict(ONLINE_JOBS[bid_]), "async": True})
+                chapters = [c for c in work["chapters"] if c.get("paragraphs")]
+                if not chapters:
+                    return self.error("维基文库这个页面没有提取到正文，换一个搜索结果试试")
+                with LOCK:
+                    book = create_book(work["title"], "wikisource", chapters)
+                    summary = book_summary(book)
+                return self.json_out({"ok": True, "book": summary, "job": None, "async": False})
+            if source == "gutenberg":
+                if not re.match(r"^\d+$", rid):
+                    return self.error("作品编号无效")
+                try:
+                    gb = online.fetch_gutenberg(rid)
+                except online.OnlineError as e:
+                    return self.error(f"Project Gutenberg 抓取失败：{e}")
+                if not gb["chapters"]:
+                    return self.error("没有从这本书里解析出正文")
+                with LOCK:
+                    book = create_book(gb["title"], "gutenberg", gb["chapters"], gb.get("author", ""), lang=gb.get("lang", "en"))
+                    summary = book_summary(book)
+                return self.json_out({"ok": True, "book": summary, "job": None, "async": False})
+            return self.error("未知的书库来源")
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/update$", path)
+        if m:
+            body = self.read_json()
+            with LOCK:
+                book = get_book(m.group(1))
+                if isinstance(body.get("title"), str) and body["title"].strip():
+                    book["title"] = body["title"].strip()[:80]
+                if body.get("exam") in dict_service.EXAMS:
+                    book["exam"] = body["exam"]
+                if isinstance(body.get("glossary"), str):
+                    book["glossary"] = body["glossary"][:8000]
+                if "service_id" in body:
+                    sid = str(body.get("service_id") or "")
+                    book["service_id"] = sid if find_service(load_config(), sid) else ""
+                save_book(book)
+                summary = book_summary(book)
+            return self.json_out({"ok": True, "book": summary})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/delete$", path)
+        if m:
+            bid = m.group(1)
+            with LOCK:
+                if bid not in BOOKS and not os.path.exists(_book_path(bid)):
+                    raise KeyError("书籍不存在")
+                job = JOBS.get(bid)
+                if job and job.get("status") == "running":
+                    job["cancel"] = True
+                    return self.error("这本书正在翻译，请先取消翻译任务再删除", 409)
+                BOOKS.pop(bid, None)
+                try:
+                    os.remove(_book_path(bid))
+                except FileNotFoundError:
+                    pass
+            return self.json_out({"ok": True})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/translate$", path)
+        if m:
+            body = self.read_json()
+            bid = m.group(1)
+            force = bool(body.get("force"))
+            with LOCK:
+                book = get_book(bid)
+                chapters = book.get("chapters", [])
+                n = len(chapters)
+                mode = body.get("mode") or "list"
+                if mode == "remaining":
+                    lang_ = book_lang(book)
+                    idxs = [i for i, c in enumerate(chapters) if chapter_status(c, lang_) != "done"]
+                elif mode == "all":
+                    idxs = list(range(n))
+                elif mode == "from":
+                    start = int(body.get("start") or 0)
+                    count = int(body.get("count") or 5)
+                    idxs = list(range(max(0, start), min(n, start + max(1, count))))
+                else:
+                    idxs = [int(i) for i in (body.get("chapters") or [])]
+                sid = None
+                if body.get("service_id"):
+                    sid = str(body["service_id"])
+                    if find_service(load_config(), sid):
+                        book["service_id"] = sid
+                        save_book(book)
+                    else:
+                        sid = None
+                if not sid:
+                    sid = book.get("service_id") or None
+            try:
+                job = start_job(bid, idxs, force, sid)
+            except RuntimeError as e:
+                return self.error(str(e), 409)
+            return self.json_out({"ok": True, "job": dict(job)})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/cancel$", path)
+        if m:
+            job = JOBS.get(m.group(1))
+            if job and job.get("status") == "running":
+                job["cancel"] = True
+                return self.json_out({"ok": True})
+            return self.json_out({"ok": True, "message": "没有正在进行的任务"})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/progress$", path)
+        if m:
+            body = self.read_json()
+            with LOCK:
+                book = get_book(m.group(1))
+                n = len(book.get("chapters", []))
+                if "chapter" in body:
+                    book["last_chapter"] = max(0, min(n - 1, int(body["chapter"])))
+                if "scroll" in body:
+                    try:
+                        book["last_scroll"] = round(max(0.0, min(1.0, float(body["scroll"]))), 4)
+                    except (TypeError, ValueError):
+                        pass
+                book["last_read_at"] = now()
+                save_book(book)
+            return self.json_out({"ok": True})
+
+        if path == "/api/dict":
+            body = self.read_json()
+            words = body.get("words") or []
+            exam = body.get("exam") if body.get("exam") in dict_service.EXAMS else load_config()["exam"]
+            out = {}
+            for w in words[:20000]:
+                if not isinstance(w, str):
+                    continue
+                key = w.lower()
+                if key in out:
+                    continue
+                out[key] = DICT.lookup(key, exam)
+            return self.json_out({"exam": exam, "words": out})
+
+        if path == "/api/explain":
+            body = self.read_json()
+            kind = body.get("kind") if body.get("kind") in ("word", "sentence") else "word"
+            sentence = str(body.get("sentence") or "").strip()[:600]
+            word = str(body.get("word") or "").strip().lower()[:60]
+            exam = body.get("exam") if body.get("exam") in dict_service.EXAMS else load_config()["exam"]
+            if not sentence:
+                return self.error("缺少句子")
+            cache_key = (exam, kind, word, sentence)
+            with LOCK:
+                if cache_key in EXPLAIN_CACHE:
+                    return self.json_out({"text": EXPLAIN_CACHE[cache_key], "cached": True})
+            cfg = load_config()
+            svc = resolve_service(cfg, body.get("service_id"))
+            if not svc or not (svc.get("api_key") or "").strip():
+                return self.error("还没有配置模型服务，请先到「设置 → 模型服务」里添加。", 400)
+            try:
+                msgs = ai.explain_messages(exam, kind, {"word": word, "sentence": sentence})
+                text = ai.chat(dict(svc), msgs, max_tokens=500, temperature=0.3).strip()
+            except ai.AIError as e:
+                return self.error(str(e), 502)
+            with LOCK:
+                if len(EXPLAIN_CACHE) > 3000:
+                    EXPLAIN_CACHE.clear()
+                EXPLAIN_CACHE[cache_key] = text
+            return self.json_out({"text": text})
+
+        if path == "/api/stats/lookup":
+            body = self.read_json()
+            word = str(body.get("word") or "").strip().lower()[:60]
+            if not word:
+                return self.error("缺少单词")
+            display = str(body.get("display") or word)[:60]
+            with LOCK:
+                st = load_stats()
+                ent = st["lookups"].get(word)
+                nowt = now()
+                if ent is None:
+                    ent = {"word": word, "display": display, "count": 0, "first": nowt, "last": nowt, "saved": False}
+                    st["lookups"][word] = ent
+                ent["count"] = int(ent.get("count") or 0) + 1
+                ent["last"] = nowt
+                if display:
+                    ent["display"] = display
+                st["total_clicks"] = int(st.get("total_clicks") or 0) + 1
+                day = today_str(nowt)
+                d = st["daily"].setdefault(day, {"clicks": 0, "added": 0})
+                d["clicks"] = int(d.get("clicks") or 0) + 1
+                wd = ent.get("daily") if isinstance(ent.get("daily"), dict) else {}
+                wd[day] = int(wd.get(day) or 0) + 1
+                ent["daily"] = wd
+                save_stats(st)
+                cnt = ent["count"]
+            return self.json_out({"ok": True, "count": cnt})
+
+        if path == "/api/stats/reading":
+            body = self.read_json()
+            try:
+                sec = int(round(float(body.get("seconds") or 0)))
+            except (TypeError, ValueError):
+                sec = 0
+            sec = max(0, min(900, sec))
+            if sec <= 0:
+                return self.json_out({"ok": True, "added": 0})
+            bid = str(body.get("book_id") or "")
+            with LOCK:
+                st = load_stats()
+                rd = st.get("reading") or {"total": 0, "daily": {}, "books": {}}
+                rd["total"] = int(rd.get("total") or 0) + sec
+                day = today_str()
+                rd["daily"][day] = int(rd["daily"].get(day) or 0) + sec
+                if re.match(r"^b[0-9a-f]{6,}$", bid):
+                    rd["books"][bid] = int(rd["books"].get(bid) or 0) + sec
+                st["reading"] = rd
+                save_stats(st)
+                total = rd["total"]
+            return self.json_out({"ok": True, "added": sec, "total": total})
+
+        if path == "/api/vocab":
+            body = self.read_json()
+            action = body.get("action") or "add"
+            word = str(body.get("word") or "").strip().lower()[:60]
+            if not word:
+                return self.error("缺少单词")
+            with LOCK:
+                words = load_vocab()
+                idx = next((i for i, w in enumerate(words) if w.get("word") == word), None)
+                if action == "delete":
+                    if idx is not None:
+                        words.pop(idx)
+                        save_vocab(words)
+                        stats_on_vocab_change(word, saved=False)
+                    return self.json_out({"ok": True, "count": len(words)})
+                if action in ("add", "update"):
+                    fam = body.get("familiarity")
+                    if fam not in ("new", "fuzzy", "known"):
+                        fam = None
+                    created = False
+                    if idx is None:
+                        if action == "update":
+                            return self.error("生词本里没有这个词", 404)
+                        created = True
+                        entry = {
+                            "word": word,
+                            "display": str(body.get("display") or word)[:60],
+                            "phonetic": str(body.get("phonetic") or "")[:80],
+                            "translation": str(body.get("translation") or "")[:2000],
+                            "tags": [str(t) for t in (body.get("tags") or [])][:8],
+                            "tag_names": [str(t) for t in (body.get("tag_names") or [])][:8],
+                            "context_en": str(body.get("context_en") or "")[:800],
+                            "context_zh": str(body.get("context_zh") or "")[:800],
+                            "book_id": str(body.get("book_id") or ""),
+                            "book_title": str(body.get("book_title") or ""),
+                            "chapter": int(body.get("chapter") or 0),
+                            "familiarity": fam or "new",
+                            "added_at": now(), "updated_at": now(),
+                            "review_count": 0, "wrong_count": 0,
+                        }
+                        words.append(entry)
+                        idx = len(words) - 1
+                    else:
+                        entry = words[idx]
+                        if fam:
+                            entry["familiarity"] = fam
+                        if body.get("context_en") and not entry.get("context_en"):
+                            entry["context_en"] = str(body["context_en"])[:800]
+                        if body.get("context_zh") and not entry.get("context_zh"):
+                            entry["context_zh"] = str(body["context_zh"])[:800]
+                        entry["updated_at"] = now()
+                    if body.get("review"):
+                        entry["review_count"] = int(entry.get("review_count") or 0) + 1
+                        if fam == "new":
+                            entry["wrong_count"] = int(entry.get("wrong_count") or 0) + 1
+                    save_vocab(words)
+                    stats_on_vocab_change(word, added=created, saved=True if created else None)
+                    return self.json_out({"ok": True, "entry": entry, "count": len(words)})
+                return self.error("未知操作")
+
+        return self.error("Not found", 404)
+
+
+def pick_port(preferred: int) -> int:
+    import socket
+    for p in range(preferred, preferred + 30):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    raise RuntimeError("找不到可用端口")
+
+
+def main():
+    global DICT
+    args = sys.argv[1:]
+    port = 8765
+    open_browser = True
+    for i, a in enumerate(args):
+        if a == "--port" and i + 1 < len(args):
+            port = int(args[i + 1])
+        elif a == "--no-browser":
+            open_browser = False
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    os.makedirs(BOOKS_DIR, exist_ok=True)
+    if not os.path.exists(CONFIG_PATH):
+        save_config(copy.deepcopy(DEFAULT_CONFIG))
+    DICT = dict_service.Dictionary(DICT_PATH)
+    port = pick_port(port)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.daemon_threads = True
+    url = f"http://127.0.0.1:{port}/"
+    print("=" * 46)
+    print("  小说精读器 已启动")
+    print(f"  在浏览器打开: {url}")
+    print(f"  数据目录: {DATA_DIR}")
+    print("  关闭这个窗口即可退出程序")
+    print("=" * 46)
+    if open_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已退出")
+
+
+if __name__ == "__main__":
+    main()

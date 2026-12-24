@@ -1,0 +1,2610 @@
+'use strict';
+/* 小说精读器 · 前端（原生 JS，无依赖） */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const escAttr = esc;
+
+// ---------------- 图标（24x24 线性图标） ----------------
+const ICONS = {
+  book: '<path d="M12 6.6C10.4 5 8.2 4.2 4.3 4.5v13c3.9-.3 6.1.5 7.7 2.1 1.6-1.6 3.8-2.4 7.7-2.1v-13c-3.9-.3-6.1.5-7.7 2.1z"/><path d="M12 6.6v13"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/>',
+  upload: '<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4.5 15.5v3a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-3"/>',
+  folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  pen: '<path d="M4 20l1-4.2L15.8 5a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.2 19 4 20z"/><path d="M13.8 7l3.2 3.2"/>',
+  sparkles: '<path d="M11 3.5l1.9 4.9 4.9 1.9-4.9 1.9L11 17.1l-1.9-4.9-4.9-1.9 4.9-1.9z"/><path d="M18.6 14.6l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z"/>',
+  volume: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12"/>',
+  chevL: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+  chevR: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  list: '<path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11"/><circle cx="4.5" cy="6.5" r=".9" fill="currentColor"/><circle cx="4.5" cy="12" r=".9" fill="currentColor"/><circle cx="4.5" cy="17.5" r=".9" fill="currentColor"/>',
+  play: '<path d="M7 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  bookmark: '<path d="M6.6 4.5h10.8a1 1 0 0 1 1 1V20l-6.4-4-6.4 4V5.5a1 1 0 0 1 1-1z"/>',
+  home: '<path d="M4 11.2L12 4.5l8 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-5.3H9.7v5.3H5.5A1.5 1.5 0 0 1 4 19z"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5s-1.3 6.2-3.8 8.5c-2.5-2.3-3.8-5.2-3.8-8.5S9.5 5.8 12 3.5z"/>',
+  paste: '<rect x="5.5" y="4.5" width="13" height="16" rx="2.4"/><path d="M9 4.5V3.8A1.3 1.3 0 0 1 10.3 2.5h3.4A1.3 1.3 0 0 1 15 3.8v.7"/><path d="M9 10.5h6M9 14h6M9 17.3h3.6"/>',
+  chart: '<path d="M4.5 19.5h15"/><path d="M7.2 16v-4.6M12 16V7.2M16.8 16V9.6"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.6V12l3 1.9"/>',
+  flame: '<path d="M12 3.4c.5 3 4.7 4.9 4.7 9.3a4.7 4.7 0 0 1-9.4 0c0-1.9.9-3.2 2-4.3.2 1.1.8 1.8 1.5 2.2 0-2.7.4-5.1 1.2-7.2z"/><path d="M12 20.6a7.2 7.2 0 0 0 6.1-3.2"/>',
+  key: '<circle cx="8" cy="15.5" r="3.6"/><path d="M10.6 13L19 4.6M15.6 8l2.5 2.5M13.4 10.2l2 2"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11.2v5.3"/><circle cx="12" cy="7.8" r=".95" fill="currentColor" stroke="none"/>',
+  external: '<path d="M14 4.5h5.5V10"/><path d="M19.5 4.5L11 13"/><path d="M18 14v4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18V7a1.5 1.5 0 0 1 1.5-1.5h4"/>',
+  bolt: '<path d="M13 3L5.5 13.2h5.4L10 21l7.5-10.2h-5.4z"/>',
+  layers: '<path d="M12 3.8l8.5 4.5-8.5 4.5L3.5 8.3z"/><path d="M4.5 12.2L12 16.2l7.5-4M4.5 16L12 20l7.5-4"/>',
+};
+
+// AI 服务商预设（接口地址 / 默认模型 / 获取密钥链接）
+const PROVIDERS = [
+  { key: 'deepseek', name: '深度求索 DeepSeek', desc: '性价比高，推荐', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', keyUrl: 'https://platform.deepseek.com/api_keys', color: '#4d6bfe', logo: '深' },
+  { key: 'siliconflow', name: '硅基流动 SiliconFlow', desc: '国内模型聚合平台', base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', keyUrl: 'https://cloud.siliconflow.cn/account/ak', color: '#7c3aed', logo: '硅' },
+  { key: 'qwen', name: '阿里云百炼 · 通义千问', desc: 'qwen-plus 等', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', keyUrl: 'https://bailian.console.aliyun.com/?apiKey=1', color: '#615ced', logo: '通' },
+  { key: 'moonshot', name: '月之暗面 Kimi', desc: 'moonshot 模型', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', keyUrl: 'https://platform.moonshot.cn/console/api-keys', color: '#16a34a', logo: 'K' },
+  { key: 'openai', name: 'OpenAI', desc: 'GPT 系列模型', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', keyUrl: 'https://platform.openai.com/api-keys', color: '#10a37f', logo: 'O' },
+  { key: 'openrouter', name: 'OpenRouter', desc: '海外模型聚合', base: 'https://openrouter.ai/api/v1', model: '', keyUrl: 'https://openrouter.ai/keys', color: '#64748b', logo: 'R' },
+  { key: 'ollama', name: 'Ollama 本地模型', desc: '无需密钥，本机运行', base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', keyUrl: 'https://ollama.com/download', color: '#0f172a', logo: 'L' },
+  { key: 'custom', name: '自定义', desc: '任意 OpenAI 兼容接口', base: '', model: '', keyUrl: '', color: '#94a3b8', logo: '+' },
+];
+const SETTING_TABS = [
+  { key: 'ai', name: '模型服务', icon: 'layers' },
+  { key: 'exam', name: '考纲', icon: 'book' },
+  { key: 'storage', name: '存储', icon: 'folder' },
+  { key: 'about', name: '关于', icon: 'info' },
+];
+
+function formatBytes(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function timeAgo(ts) {
+  if (!ts) return '';
+  const diff = Date.now() / 1000 - ts;
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+  const d = new Date(ts * 1000);
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function ic(name, size) {
+  const s = size ? ` width="${size}" height="${size}"` : '';
+  return `<svg viewBox="0 0 24 24"${s} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
+const FAM_NAME = { new: '陌生', fuzzy: '模糊', known: '掌握' };
+const DEFAULT_PREFS = { theme: 'light', fontSize: 20, mode: 'en', showGloss: true, tocOpen: true };
+
+function loadPrefs() {
+  try { return Object.assign({}, DEFAULT_PREFS, JSON.parse(localStorage.getItem('nr_prefs') || '{}')); }
+  catch (e) { return Object.assign({}, DEFAULT_PREFS); }
+}
+
+const S = {
+  state: null,
+  view: '',
+  prefs: loadPrefs(),
+  dict: {},              // "exam|word" -> 词典信息
+  vocabWords: [],
+  vocabMap: {},
+  trackingBookId: null,
+  pollTimer: null,
+  selText: '',
+  homeTab: 'overview',
+  stats: null,
+  statsRange: 'all',
+  statsExpand: false,
+  onlineSource: 'all',
+  onlineQuery: '',
+  onlineResults: null,
+  readBookId: null,
+  readLastTick: 0,
+  readTimer: null,
+};
+const R = {              // 阅读器状态
+  bookId: null, idx: -1, meta: null, chapter: null, popup: null,
+  zhState: new Map(), renderToken: 0, lastOpenedBook: null,
+  onlineJob: null, onlinePollTimer: null,
+};
+const V = { filter: 'all', review: null };   // 生词本状态
+
+// ---------------- 基础工具 ----------------
+async function api(path, body) {
+  const opt = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  const res = await fetch(path, opt);
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* ignore */ }
+  if (!res.ok) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+  return data;
+}
+
+function toast(msg, type = '') {
+  const root = $('#toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = 'toast ' + (type || '');
+  el.textContent = msg;
+  root.appendChild(el);
+  while (root.children.length > 3) root.firstChild.remove();
+  setTimeout(() => {
+    el.style.transition = 'opacity .3s, transform .3s';
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 320);
+  }, type === 'error' ? 5600 : 2800);
+}
+
+function showLoading(text) { $('#loading-text').textContent = text || '正在处理…'; $('#loading').hidden = false; }
+function hideLoading() { $('#loading').hidden = true; }
+
+function examName(key) {
+  const list = (S.state && S.state.exams) || [];
+  const e = list.find((x) => x.key === key);
+  return e ? e.name : (key || '');
+}
+
+function formatChars(n) {
+  n = n || 0;
+  return n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n);
+}
+
+function hashHue(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) % 100000;
+  const hues = [232, 258, 200, 160, 288, 22, 340, 190, 212, 42];
+  return hues[h % hues.length];
+}
+
+function applyReaderVars() {
+  document.documentElement.style.setProperty('--reader-font', (S.prefs.fontSize || 20) + 'px');
+}
+function savePrefs() {
+  try { localStorage.setItem('nr_prefs', JSON.stringify(S.prefs)); } catch (e) { /* ignore */ }
+  applyReaderVars();
+}
+function initTheme() {
+  const dark = S.prefs.theme === 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const icEl = $('#theme-icon');
+  if (icEl) icEl.innerHTML = ic(dark ? 'sun' : 'moon');
+  const lb = $('#theme-label');
+  if (lb) lb.textContent = dark ? '日间' : '夜间';
+  if (window.novelDesktop && window.novelDesktop.setTheme) window.novelDesktop.setTheme(dark ? 'dark' : 'light');
+}
+
+function setTitlebar(text) {
+  const el = $('#tb-title');
+  if (el) el.textContent = text;
+}
+
+function updateNav() {
+  const active = S.view === 'vocab' ? 'vocab' : S.view === 'settings' ? 'settings' : S.view === 'library' ? 'library' : S.view === 'home' ? 'home' : 'home';
+  $$('#rail [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === active));
+}
+
+// ---------------- 阅读计时（首页「阅读时长」） ----------------
+function flushReading(useBeacon, force) {
+  if (!S.readBookId) return;
+  const nowMs = Date.now();
+  const sec = Math.round((nowMs - S.readLastTick) / 1000);
+  S.readLastTick = nowMs;
+  if (sec < 3) return;
+  if (!force && document.visibilityState !== 'visible') return;
+  const payload = JSON.stringify({ seconds: Math.min(sec, 900), book_id: S.readBookId });
+  try {
+    if (useBeacon && navigator.sendBeacon) navigator.sendBeacon('/api/stats/reading', new Blob([payload], { type: 'application/json' }));
+    else fetch('/api/stats/reading', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true }).catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+function startReadingClock(bookId) {
+  stopReadingClock(false);
+  S.readBookId = bookId;
+  S.readLastTick = Date.now();
+  if (!S.readTimer) S.readTimer = setInterval(() => flushReading(false, false), 20000);
+}
+function stopReadingClock(useBeacon) {
+  if (S.readTimer) { clearInterval(S.readTimer); S.readTimer = null; }
+  if (S.readBookId) {
+    flushReading(useBeacon, true);
+    S.readBookId = null;
+    S.readLastTick = 0;
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushReading(false, true);
+  else if (S.readBookId) S.readLastTick = Date.now();
+});
+window.addEventListener('pagehide', () => { if (S.readBookId) flushReading(true, true); });
+function updateBadges() {
+  const el = $('#vocab-badge');
+  if (el) { el.textContent = (S.vocabWords || []).length; el.hidden = !(S.vocabWords || []).length; }
+}
+
+async function refreshState() {
+  const st = await api('/api/state');
+  S.state = st;
+  try {
+    const v = await api('/api/vocab');
+    S.vocabWords = v.words || [];
+    S.vocabMap = {};
+    S.vocabWords.forEach((w) => { S.vocabMap[w.word] = w; });
+  } catch (e) { /* ignore */ }
+  updateBadges();
+}
+
+function speak(text) {
+  try {
+    if (!('speechSynthesis' in window)) { toast('当前浏览器不支持朗读', 'error'); return; }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    u.rate = 0.92;
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* ignore */ }
+}
+
+// ---------------- 书库 ----------------
+async function showLibrary() {
+  S.view = 'library';
+  updateNav();
+  setTitlebar('书库');
+  closeReview();
+  try { await refreshState(); } catch (e) { /* ignore */ }
+  renderLibrary();
+}
+
+function renderLibrary() {
+  const st = S.state;
+  if (!st) { $('#app').innerHTML = '<main class="page"><div class="page-inner"><div class="empty">加载失败，请刷新页面重试。</div></div></main>'; return; }
+  const hasSvc = ((st.config && st.config.services) || []).length > 0;
+  $('#app').innerHTML = `
+  <main class="page"><div class="page-inner">
+    ${hasSvc ? '' : `<div class="banner"><span>还没有配置模型服务，翻译功能需要先在「设置 → 模型服务」里添加一个（阅读原文和查词不受影响）。</span><a class="btn small primary" href="#/settings/ai">去设置</a></div>`}
+    <div class="lib-head">
+      <div>
+        <h1>书库</h1>
+        <div class="lib-sub">导入中文小说，按考纲难度翻成英文，边读故事边学英语</div>
+      </div>
+      <div class="lib-stats" id="lib-stats"></div>
+    </div>
+    <div class="search-bar">
+      <span class="sb-ic">${ic('search')}</span>
+      <input id="lib-search" type="text" placeholder="搜索书库：书名、章节标题、中文原文、英文译文…（空格分隔多个词表示同时出现）" autocomplete="off" spellcheck="false">
+      <button class="icon-btn" id="lib-search-clear" hidden title="清空搜索">${ic('x')}</button>
+    </div>
+    <div class="import-zone" id="drop-zone">
+      <div class="iz-icon">${ic('upload')}</div>
+      <div class="iz-text">
+        <div class="iz-title">导入书籍</div>
+        <div class="iz-sub">把 .txt / .md / .epub 拖到这里，或点右侧按钮；也可以直接粘贴一章正文。多个 .md 章节文件可一次全选，合并成一本书</div>
+      </div>
+      <div class="iz-actions">
+        <button class="btn primary" id="btn-pick-files">${ic('plus')} 选择文件</button>
+        <button class="btn" id="btn-pick-folder">${ic('folder')} 章节文件夹</button>
+        <button class="btn" id="btn-paste">${ic('paste')} 粘贴文本</button>
+        <button class="btn" id="btn-url">${ic('globe')} 网页链接</button>
+      </div>
+      <input type="file" id="file-input" multiple accept=".txt,.md,.markdown,.epub" hidden>
+      <input type="file" id="folder-input" webkitdirectory hidden>
+    </div>
+    <div class="shelf-head" id="shelf-head"><h2>我的书架</h2><span class="muted" id="books-count"></span></div>
+    <div class="book-grid" id="book-grid"></div>
+    <div id="search-area" hidden></div>
+  </div></main>`;
+  renderBooksGrid();
+  const fi = $('#file-input');
+  const di = $('#folder-input');
+  $('#btn-pick-files').onclick = () => fi.click();
+  $('#btn-pick-folder').onclick = () => di.click();
+  $('#btn-paste').onclick = openPasteModal;
+  $('#btn-url').onclick = openUrlModal;
+  const ls = $('#lib-search');
+  let searchTimer = null;
+  ls.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runLibrarySearch(ls.value), 260); });
+  ls.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { clearTimeout(searchTimer); runLibrarySearch(ls.value); }
+    else if (e.key === 'Escape') { ls.value = ''; runLibrarySearch(''); }
+  });
+  $('#lib-search-clear').onclick = () => { ls.value = ''; ls.focus(); runLibrarySearch(''); };
+  fi.onchange = () => { if (fi.files.length) importFiles(fi.files); fi.value = ''; };
+  di.onchange = () => { if (di.files.length) importFiles(di.files); di.value = ''; };
+  const dz = $('#drop-zone');
+  ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('dragover'); }));
+  dz.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files.length) importFiles(e.dataTransfer.files); });
+}
+
+function renderBooksGrid() {
+  const grid = $('#book-grid');
+  if (!grid) return;
+  const books = (S.state && S.state.books) || [];
+  const cnt = $('#books-count');
+  if (cnt) cnt.textContent = `${books.length} 本`;
+  const stats = $('#lib-stats');
+  if (stats) {
+    const doneCh = books.reduce((a, b) => a + (b.translated_count || 0), 0);
+    stats.innerHTML = `<span class="stat-chip">藏书 <b>${books.length}</b> 本</span>
+      <span class="stat-chip">已译 <b>${doneCh}</b> 章</span>
+      <span class="stat-chip">生词 <b>${(S.vocabWords || []).length}</b> 个</span>`;
+  }
+  if (!books.length) {
+    grid.innerHTML = `<div class="empty">书架还是空的<br>导入一本小说（.txt / .md / .epub）开始吧</div>`;
+    return;
+  }
+  const activeJob = S.state.active_job;
+  grid.innerHTML = books.map((b) => {
+    const pct = b.chapter_count ? Math.round(((b.translated_count + b.partial_count * 0.5) / b.chapter_count) * 100) : 0;
+    const job = activeJob && activeJob.book_id === b.id && activeJob.status === 'running' ? activeJob : null;
+    const statusText = job
+      ? `翻译中 ${job.done_batches}/${job.total_batches || '…'} 批`
+      : (b.lang === 'en' ? `英文原版 · 共 ${b.chapter_count} 章` : `已译 ${b.translated_count}/${b.chapter_count} 章${b.partial_count ? `（${b.partial_count} 章部分）` : ''}`);
+    return `<article class="book-card" data-id="${b.id}">
+      <div class="book-cover" style="--h:${hashHue(b.id + b.title)}"><span class="bc-char">${esc((b.title || '书').trim().slice(0, 1))}</span></div>
+      <div class="book-info">
+        <h3 class="book-title" title="${escAttr(b.title)}">${esc(b.title)}</h3>
+        <div class="book-meta"><span>${b.chapter_count} 章</span><span>·</span><span>${formatChars(b.total_chars)}字</span><span>·</span>${b.lang === 'en' ? '<span class="tag orig">英文原版</span>' : ''}<span class="tag">${esc(examName(b.exam))}</span></div>
+        <div class="progress-line"><div class="bar"><i style="width:${pct}%"></i></div><span>${statusText}</span></div>
+        <div class="book-actions">
+          <button class="btn primary small" data-act="read">${b.last_read_at ? '继续阅读' : '开始阅读'}</button>
+          <button class="btn small" data-act="manage">翻译设置</button>
+          <button class="btn ghost small danger" data-act="delete">删除</button>
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+}
+
+function abToB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(bin);
+}
+
+async function importFiles(fileList) {
+  const all = Array.from(fileList);
+  const files = all.filter((f) => /\.(txt|md|markdown|epub)$/i.test(f.name));
+  if (!files.length) { toast('请选择 .txt / .md / .epub 文件', 'error'); return; }
+  showLoading(`正在导入并解析章节（${files.length} 个文件）…`);
+  try {
+    const payload = [];
+    for (const f of files) {
+      const buf = await f.arrayBuffer();
+      payload.push({ name: f.name, path: f.webkitRelativePath || '', data_b64: abToB64(buf) });
+    }
+    const res = await api('/api/import', { files: payload });
+    hideLoading();
+    toast(`已导入《${res.book.title}》，共 ${res.book.chapter_count} 章`, 'success');
+    location.hash = `#/book/${res.book.id}/0`;
+  } catch (e) {
+    hideLoading();
+    toast(e.message || '导入失败', 'error');
+  }
+}
+
+function openManageModal(bookId) {
+  const b = ((S.state && S.state.books) || []).find((x) => x.id === bookId);
+  if (!b) return;
+  const orig = b.lang === 'en';
+  const exams = (S.state && S.state.exams) || [];
+  const activeSvc = (S.state.config && S.state.config.active) || null;
+  const remaining = b.chapter_count - b.translated_count;
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>${orig ? '书籍设置' : '翻译设置'}</h3><button class="icon-btn" id="m-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <label class="field"><span>书名</span><input id="m-title" type="text" value="${escAttr(b.title)}"></label>
+        <label class="field"><span>目标考纲 <span class="sub">${orig ? '按这个考纲标注超纲词和目标词' : 'AI 会尽量只用这个考纲内的词'}</span></span>
+          <select id="m-exam">${exams.map((e) => `<option value="${e.key}" ${e.key === b.exam ? 'selected' : ''}>${esc(e.name)} · ${esc(e.desc)}</option>`).join('')}</select>
+        </label>
+        ${orig ? '' : `<label class="field"><span>翻译用的模型服务 <span class="sub">默认用标了「默认」的那个；可以给这本书单独指定</span></span>
+          <select id="m-service">
+            <option value="">跟随默认${activeSvc ? `（${esc(activeSvc.name)} · ${esc(activeSvc.model)}）` : '（还没有配置模型服务）'}</option>
+            ${((S.state.config && S.state.config.services) || []).map((sv) => `<option value="${sv.id}" ${b.service_id === sv.id ? 'selected' : ''}>${esc(sv.name)} · ${esc(sv.model)}${sv.id === S.state.config.active_service ? '（默认）' : ''}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field"><span>术语表（可选） <span class="sub">每行一个：中文=English</span></span>
+          <textarea id="m-glossary" placeholder="例如：&#10;林峰=Lin Feng&#10;洪荒=the Primordial World&#10;系统=the System&#10;翻译时会带给你 AI，让全书人名、术语译法一致。">${esc(b.glossary || '')}</textarea>
+        </label>`}
+        <p class="hint">${orig ? '这是英文原版书，不需要翻译：直接点词看释义、拖选句子看 AI 解析。换考纲只改变超纲词 / 目标词的标注。' : `修改考纲只影响之后新翻译的章节，已经翻好的章节保持原样。当前已译 ${b.translated_count} / ${b.chapter_count} 章${b.partial_count ? `，其中 ${b.partial_count} 章有失败段落` : ''}。`}</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="m-cancel">取消</button>
+        <button class="btn${orig ? ' primary' : ''}" id="m-save">${orig ? '保存' : '只保存'}</button>
+        ${orig ? '' : `<button class="btn primary" id="m-save-translate">保存并翻译未完成章节${remaining > 0 ? `（${remaining} 章）` : ''}</button>`}
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#m-close').onclick = close;
+  $('#m-cancel').onclick = close;
+  const save = async () => {
+    const payload = { title: $('#m-title').value.trim(), exam: $('#m-exam').value };
+    if (!orig) {
+      payload.glossary = $('#m-glossary').value;
+      payload.service_id = ($('#m-service') || {}).value || '';
+    }
+    try {
+      await api(`/api/book/${bookId}/update`, payload);
+      return true;
+    } catch (e) { toast(e.message, 'error'); return false; }
+  };
+  $('#m-save').onclick = async () => {
+    if (!(await save())) return;
+    close();
+    await refreshState();
+    if (S.view === 'library') renderBooksGrid(); else if (S.view === 'home') renderHome();
+    toast('已保存', 'success');
+  };
+  const stBtn = $('#m-save-translate');
+  if (stBtn) {
+    stBtn.onclick = async () => {
+      if (!(await save())) return;
+      close();
+      await refreshState();
+      if (S.view === 'library') renderBooksGrid();
+      await startTranslate(bookId, { mode: 'remaining' });
+    };
+  }
+}
+
+let searchSeq = 0;
+
+function highlightTerms(text, terms) {
+  const ts = (terms || []).filter(Boolean).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!ts.length) return esc(text);
+  let re;
+  try { re = new RegExp('(' + ts.join('|') + ')', 'gi'); } catch (e) { return esc(text); }
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m.index === re.lastIndex) re.lastIndex++;
+    out += esc(text.slice(last, m.index)) + '<mark>' + esc(m[0]) + '</mark>';
+    last = m.index + m[0].length;
+  }
+  out += esc(text.slice(last));
+  return out;
+}
+
+async function runLibrarySearch(raw) {
+  const q = String(raw || '').trim();
+  const area = $('#search-area');
+  const dz = $('#drop-zone');
+  const sh = $('#shelf-head');
+  const grid = $('#book-grid');
+  const clr = $('#lib-search-clear');
+  if (!area) return;
+  if (clr) clr.hidden = !q;
+  const searching = !!q;
+  dz.hidden = searching;
+  sh.hidden = searching;
+  grid.hidden = searching;
+  if (!searching) {
+    area.hidden = true;
+    area.innerHTML = '';
+    S.searchResults = null;
+    return;
+  }
+  area.hidden = false;
+  const seq = ++searchSeq;
+  area.innerHTML = '<div class="search-loading"><span class="spinner tiny"></span> 正在搜索书库…</div>';
+  try {
+    const res = await api('/api/search', { query: q, limit: 80 });
+    if (seq !== searchSeq) return;
+    S.searchResults = res.results || [];
+    renderSearchResults(res, q);
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    S.searchResults = [];
+    area.innerHTML = `<div class="empty">搜索失败：${esc(e.message)}</div>`;
+  }
+}
+
+function renderSearchResults(res, q) {
+  const area = $('#search-area');
+  if (!area) return;
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = res.results || [];
+  if (!list.length) {
+    area.innerHTML = `<div class="empty">没有找到包含「${esc(q)}」的内容<br><span class="muted" style="font-size:12.5px">可以试试更短的关键词；用空格分开多个词表示要同时出现。只能搜到书库里已有的书。</span></div>`;
+    return;
+  }
+  const fieldName = { en: '英文译文', zh: '中文原文', chapter: '章节标题', book: '书名' };
+  area.innerHTML = `<div class="search-meta">找到 <b>${res.total}</b> 处${res.total > list.length ? `，显示前 ${list.length} 处` : ''}<span class="muted"> · 点结果直接跳到对应段落</span></div>
+    <div class="search-list">${list.map((r, i) => `<button class="search-item" data-si="${i}">
+        <div class="si-head">
+          <span class="si-book">${esc(r.book_title)}</span>
+          ${r.chapter_index >= 0 ? `<span class="si-ch">第 ${r.chapter_index + 1} 章 · ${esc(r.chapter_title)}</span>` : ''}
+          <span class="si-field ${r.field}">${fieldName[r.field] || ''}</span>
+        </div>
+        <div class="si-snippet">${highlightTerms(r.snippet || '', terms)}</div>
+        ${r.snippet_zh && r.field === 'en' ? `<div class="si-snippet zh">${esc(r.snippet_zh)}</div>` : ''}
+      </button>`).join('')}</div>`;
+}
+
+function openUrlModal() {
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>从网页链接导入</h3><button class="icon-btn" id="u-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <label class="field"><span>网页地址 <span class="sub">文章页或小说章节页的链接</span></span>
+          <input id="u-url" type="text" placeholder="https://…" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>书名 <span class="sub">可不填，默认用网页标题</span></span>
+          <input id="u-title" type="text" placeholder="不填就用网页的标题" maxlength="60"></label>
+        <p class="hint">会把网页正文提取出来作为一章加入书库（适合单篇文章或某一章）。需要登录、或内容靠 JavaScript 动态加载的页面可能抓不到，这时可以在浏览器里复制正文用「粘贴文本」导入。请只导入你有权阅读、保存的内容。</p>
+        <div class="row"><span id="u-status" class="status-text"></span></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="u-cancel">取消</button>
+        <button class="btn primary" id="u-submit">${ic('upload')} 导入并开始阅读</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#u-close').onclick = close;
+  $('#u-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#u-url').focus();
+  $('#u-submit').onclick = async () => {
+    const url = $('#u-url').value.trim();
+    const status = $('#u-status');
+    if (!/^https?:\/\//i.test(url)) { status.textContent = '请输入以 http:// 或 https:// 开头的网页地址'; status.className = 'status-text err'; return; }
+    $('#u-submit').disabled = true;
+    status.textContent = '正在打开网页并提取正文…';
+    status.className = 'status-text';
+    try {
+      const res = await api('/api/import_url', { url, title: $('#u-title').value.trim() });
+      toast(`已导入《${res.book.title}》，提取到 ${res.paragraphs} 段`, 'success');
+      location.hash = `#/book/${res.book.id}/0`;
+    } catch (e) {
+      status.textContent = '✗ ' + e.message;
+      status.className = 'status-text err';
+      $('#u-submit').disabled = false;
+    }
+  };
+}
+
+function openPasteModal() {
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h3>粘贴文本导入</h3><button class="icon-btn" id="p-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <label class="field"><span>书名</span><input id="p-title" type="text" placeholder="不填的话叫「粘贴文本 月-日 时:分」" maxlength="60"></label>
+        <label class="field"><span>正文 <span class="sub" id="p-count">0 字</span></span>
+          <textarea id="p-text" class="paste-area" placeholder="把小说内容粘贴到这里：可以是一章，也可以是很多章。&#10;&#10;· 含「第一章 …」「第二章 …」这样的标题会自动分章&#10;· 没有章节标题就作为一章（太长时自动按长度分段）"></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="p-cancel">取消</button>
+        <button class="btn primary" id="p-submit">${ic('upload')} 导入并开始阅读</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#p-close').onclick = close;
+  $('#p-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  const ta = $('#p-text');
+  ta.addEventListener('input', () => { $('#p-count').textContent = `${ta.value.replace(/\s/g, '').length} 字`; });
+  ta.focus();
+  $('#p-submit').onclick = async () => {
+    const text = ta.value.trim();
+    if (text.length < 10) { toast('内容太短了，至少粘贴一段正文', 'error'); return; }
+    showLoading('正在解析章节…');
+    try {
+      const res = await api('/api/import_text', { title: $('#p-title').value.trim(), text });
+      hideLoading();
+      toast(`已导入《${res.book.title}》，共 ${res.book.chapter_count} 章`, 'success');
+      location.hash = `#/book/${res.book.id}/0`;
+    } catch (e) { hideLoading(); toast(e.message || '导入失败', 'error'); }
+  };
+}
+
+// ---------------- 翻译任务轮询 ----------------
+function showJobChip(job) {
+  const chip = $('#job-chip');
+  if (!chip || !job) return;
+  chip.hidden = false;
+  const prog = job.total_batches ? ` ${job.done_batches}/${job.total_batches}` : '';
+  $('#job-chip-text').textContent = `翻译中${prog} · ${(job.message || '').replace(/^正在翻译：/, '')}`;
+}
+function hideJobChip() { const c = $('#job-chip'); if (c) c.hidden = true; }
+
+function startPolling() { if (!S.pollTimer) S.pollTimer = setInterval(jobTick, 1200); }
+function stopPolling() { if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; } }
+
+async function startTranslate(bookId, payload) {
+  try {
+    const res = await api(`/api/book/${bookId}/translate`, payload);
+    S.trackingBookId = bookId;
+    showJobChip(res.job);
+    startPolling();
+    setTimeout(jobTick, 400);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+let ticking = false;
+async function jobTick() {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const st = await api('/api/state');
+    S.state = st;
+    const job = st.active_job;
+    if (job && job.status === 'running') {
+      showJobChip(job);
+      if (S.view === 'reader' && job.book_id === R.bookId) await refreshReaderDuringJob(job);
+      else if (S.view === 'library') renderBooksGrid();
+      return;
+    }
+    // 没有正在进行的任务
+    hideJobChip();
+    stopPolling();
+    const tid = S.trackingBookId;
+    S.trackingBookId = null;
+    if (tid) {
+      let j = null;
+      try { j = (await api(`/api/book/${tid}/job`)).job; } catch (e) { /* ignore */ }
+      if (j && j.status !== 'running') {
+        if (j.status === 'error') toast(j.error || j.message || '翻译失败', 'error');
+        else if (j.status === 'cancelled') toast(j.message || '已取消翻译');
+        else toast(j.message || '翻译完成', j.failed ? '' : 'success');
+      }
+      if (S.view === 'library') {
+        renderBooksGrid();
+      } else if (S.view === 'home') {
+        await refreshHomeData();
+        renderHome();
+      } else if (S.view === 'reader' && R.bookId === tid) {
+        try {
+          R.meta = await api(`/api/book/${tid}`);
+          R.chapter = await api(`/api/book/${tid}/chapter/${R.idx}`);
+        } catch (e) { /* ignore */ }
+        renderReader();
+      }
+    }
+  } catch (e) { /* 网络抖动忽略 */ }
+  finally { ticking = false; }
+}
+
+async function refreshReaderDuringJob(job) {
+  if (!R.meta || !R.bookId) return;
+  try {
+    const [ch, meta] = await Promise.all([
+      api(`/api/book/${R.bookId}/chapter/${R.idx}`),
+      api(`/api/book/${R.bookId}`),
+    ]);
+    const changed = !R.chapter || JSON.stringify(ch.en) !== JSON.stringify(R.chapter.en)
+      || ch.en_title !== R.chapter.en_title || ch.status !== R.chapter.status;
+    R.meta = meta;
+    if (changed) R.chapter = ch;
+    const onThis = job.chapter_progress && job.chapter_progress.index === R.idx;
+    if (changed || onThis) await renderChapterArea(true);
+    renderToc();
+  } catch (e) { /* ignore */ }
+}
+
+// ---------------- 阅读器 ----------------
+async function showReader(bookId, idx) {
+  const wasSameBook = S.view === 'reader' && R.bookId === bookId && !!R.chapter;
+  S.view = 'reader';
+  updateNav();
+  hidePopup();
+  hideChip();
+  $('#modal-root').innerHTML = '';
+  if (R.bookId !== bookId || !R.meta) {
+    try {
+      R.meta = await api(`/api/book/${bookId}`);
+      R.bookId = bookId;
+      R.chapter = null;
+      R.idx = -1;
+    } catch (e) {
+      toast(e.message, 'error');
+      location.hash = '#/';
+      return;
+    }
+  }
+  const chapters = R.meta.chapters || [];
+  if (!chapters.length) { location.hash = '#/'; return; }
+  if (isNaN(idx)) idx = 0;
+  idx = Math.max(0, Math.min(chapters.length - 1, idx));
+  try {
+    R.chapter = await api(`/api/book/${bookId}/chapter/${idx}`);
+  } catch (e) { toast(e.message, 'error'); return; }
+  R.idx = idx;
+  R.zhState = new Map();
+  stopOnlinePoll();
+  R.onlineJob = R.meta.online_job || null;
+  const restoreRatio = !wasSameBook && R.meta.book.last_chapter === idx && (R.meta.book.last_scroll || 0) > 0
+    ? R.meta.book.last_scroll : 0;
+  R.meta.book.last_chapter = idx;
+  setTitlebar(R.meta.book.title);
+  startReadingClock(bookId);
+  if (!$('#reader')) renderReaderShell();
+  await renderReader(false);
+  requestAnimationFrame(() => {
+    const sc = $('#reader-scroll');
+    if (!sc) return;
+    if (restoreRatio > 0) sc.scrollTop = (sc.scrollHeight - sc.clientHeight) * restoreRatio;
+    else sc.scrollTop = 0;
+  });
+  const pj = S.pendingJump;
+  S.pendingJump = null;
+  if (pj && pj.bookId === bookId && pj.chapter === idx && pj.para >= 0) {
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`.para[data-i="${pj.para}"]`);
+      if (el) {
+        el.scrollIntoView({ block: 'center' });
+        el.classList.add('para-flash');
+        setTimeout(() => el.classList.remove('para-flash'), 2600);
+      }
+    });
+  }
+  api(`/api/book/${bookId}/progress`, { chapter: idx }).catch(() => {});
+}
+
+function renderReaderShell() {
+  $('#app').innerHTML = `
+  <div class="reader" id="reader">
+    <aside class="toc" id="toc">
+      <div class="toc-head">
+        <div class="toc-title">目录</div>
+        <div class="toc-progress">已译 <b id="toc-done">0</b> / <span id="toc-total">0</span> 章</div>
+        <button class="btn small primary" id="toc-tr-all" data-act="tr-all">翻译未完成章节</button>
+      </div>
+      <div class="toc-list" id="toc-list"></div>
+    </aside>
+    <section class="reader-main">
+      <div class="reader-toolbar" id="reader-toolbar">
+        <div class="tb-left">
+          <button class="icon-btn" id="btn-toc" title="显示 / 隐藏目录">${ic('list')}</button>
+          <a class="btn ghost small" href="#/">${ic('chevL')} 书库</a>
+          <span class="tb-book" id="tb-book"></span>
+        </div>
+        <div class="tb-center">
+          <div class="seg" id="mode-seg">
+            <button data-mode="en">英文精读</button>
+            <button data-mode="bi">双语对照</button>
+            <button data-mode="zh">中文原文</button>
+          </div>
+        </div>
+        <div class="tb-right">
+          <label class="chk" title="超纲词后面用小字标出中文意思"><input type="checkbox" id="chk-gloss"> 超纲词注释</label>
+          <button class="icon-btn" data-act="font-dec" title="缩小字号">A-</button>
+          <button class="icon-btn" data-act="font-inc" title="放大字号">A+</button>
+        </div>
+      </div>
+      <div class="reader-scroll" id="reader-scroll">
+        <article class="chapter" id="chapter"></article>
+        <div class="chapter-nav" id="chapter-nav"></div>
+      </div>
+    </section>
+  </div>`;
+  $('#btn-toc').onclick = () => {
+    S.prefs.tocOpen = !S.prefs.tocOpen;
+    savePrefs();
+    const t = $('#toc');
+    if (t) t.classList.toggle('collapsed', !S.prefs.tocOpen);
+  };
+  $('#chk-gloss').onchange = (e) => {
+    S.prefs.showGloss = e.target.checked;
+    savePrefs();
+    renderChapterArea(true);
+  };
+  const sc = $('#reader-scroll');
+  let saveTimer = null;
+  sc.addEventListener('scroll', () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveScroll, 900);
+  }, { passive: true });
+  sc.addEventListener('scroll', hideChip, { passive: true });
+  sc.addEventListener('mousedown', () => { hideChip(); });
+  $('#chapter').addEventListener('mouseup', () => setTimeout(onTextSelected, 10));
+  const chip = $('#sel-chip');
+  chip.innerHTML = `${ic('sparkles')}<span>AI 解析这句</span>`;
+  chip.addEventListener('mousedown', (e) => e.preventDefault());
+  chip.addEventListener('click', () => {
+    if (S.selText) { const t = S.selText; hideChip(); showSentencePopup(t); }
+  });
+}
+
+async function renderReader(keepScroll = true) {
+  if (S.view !== 'reader' || !R.chapter || !R.meta) return;
+  if (!$('#mode-seg')) return;
+  const orig = isOrigBook();
+  const curMode = orig ? 'en' : S.prefs.mode;
+  $$('#mode-seg button').forEach((b) => {
+    b.style.display = orig && b.dataset.mode !== 'en' ? 'none' : '';
+    b.classList.toggle('on', b.dataset.mode === curMode);
+  });
+  const cg = $('#chk-gloss');
+  if (cg) cg.checked = !!S.prefs.showGloss;
+  const tb = $('#tb-book');
+  if (tb) { tb.textContent = `《${R.meta.book.title}》`; tb.title = R.meta.book.title; }
+  const toc = $('#toc');
+  if (toc) toc.classList.toggle('collapsed', !S.prefs.tocOpen);
+  renderToc();
+  renderChapterNav();
+  await renderChapterArea(keepScroll);
+}
+
+function isOrigBook() {
+  return !!(R.meta && R.meta.book && R.meta.book.lang === 'en');
+}
+
+function renderToc() {
+  const list = $('#toc-list');
+  if (!list || !R.meta) return;
+  const chapters = R.meta.chapters || [];
+  const orig = isOrigBook();
+  const done = chapters.filter((c) => c.status === 'done').length;
+  const prog = $('.toc-progress');
+  if (prog) {
+    if (orig) {
+      prog.textContent = `英文原版 · 共 ${chapters.length} 章`;
+    } else {
+      prog.innerHTML = `已译 <b id="toc-done">${done}</b> / <span id="toc-total">${chapters.length}</span> 章`;
+    }
+  }
+  const trAll = $('#toc-tr-all');
+  if (trAll) trAll.hidden = orig;
+  const job = (!orig && S.state && S.state.active_job && S.state.active_job.book_id === R.bookId && S.state.active_job.status === 'running') ? S.state.active_job : null;
+  const curJobCh = job && job.chapter_progress ? job.chapter_progress.index : (job ? job.current_chapter : null);
+  const ojob = R.onlineJob;
+  list.innerHTML = chapters.map((c) => {
+    const running = job && curJobCh === c.index;
+    let dotCls;
+    let st;
+    if (orig) {
+      const hasText = (c.para_count || 0) > 0;
+      dotCls = hasText ? 'done' : (ojob && ojob.status === 'running' ? 'running' : 'none');
+      st = hasText ? '' : (ojob && ojob.status === 'running' ? '下载中' : '空');
+    } else {
+      dotCls = running ? 'running' : c.status;
+      st = running ? '翻译中' : c.status === 'done' ? '' : c.status === 'partial' ? '部分' : '未译';
+    }
+    return `<button class="toc-item ${c.index === R.idx ? 'active' : ''}" data-ch="${c.index}">
+      <span class="dot ${dotCls}"></span>
+      <span class="toc-name" title="${escAttr(c.title)}">${c.index + 1}. ${esc(c.title)}</span>
+      <span class="toc-st">${st}</span>
+    </button>`;
+  }).join('');
+  const active = $('#toc-list .toc-item.active');
+  if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+}
+
+// ----- 公版书库：后台下载章节时的进度卡片与轮询 -----
+function onlineDownloadHtml() {
+  const job = R.onlineJob;
+  const orig = isOrigBook();
+  if (job && job.status === 'running') {
+    const pct = job.total ? Math.round((job.done / job.total) * 100) : 5;
+    return `<div class="job-card">
+      <div class="spinner"></div>
+      <div>
+        <div class="jc-title">正在从维基文库下载章节内容…</div>
+        <div class="jc-sub">${esc(job.message || '')} · 已下载 ${job.done} / ${job.total} 章，完成后会自动显示正文</div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+      </div>
+    </div>`;
+  }
+  if (job && job.status === 'error') {
+    return `<div class="untranslated-card"><div class="uc-icon">${ic('globe')}</div><h3>章节下载失败</h3><p>${esc(job.error || '未知错误')}</p><div class="uc-actions"><a class="btn primary" href="#/library">回书库</a></div></div>`;
+  }
+  return `<div class="untranslated-card">
+    <div class="uc-icon">${ic(orig ? 'book' : 'pen')}</div>
+    <h3>${orig ? '这一章还没有内容' : '这一章的内容还没下载完'}</h3>
+    <p>如果刚从公版书库加入，请稍等片刻后刷新。</p>
+    <div class="uc-actions"><button class="btn" data-act="online-refresh">刷新</button></div>
+  </div>`;
+}
+
+function stopOnlinePoll() {
+  if (R.onlinePollTimer) { clearInterval(R.onlinePollTimer); R.onlinePollTimer = null; }
+}
+
+async function onlineTick() {
+  if (S.view !== 'reader' || !R.bookId) { stopOnlinePoll(); return; }
+  let res = null;
+  try { res = await api(`/api/online/job/${R.bookId}`); } catch (e) { return; }
+  const job = (res && res.job) || null;
+  const prevDone = R.onlineJob ? R.onlineJob.done : -1;
+  R.onlineJob = job;
+  if (job && job.status === 'running') {
+    if (job.done !== prevDone) {
+      try {
+        R.meta = await api(`/api/book/${R.bookId}`);
+        R.chapter = await api(`/api/book/${R.bookId}/chapter/${R.idx}`);
+      } catch (e) { /* ignore */ }
+      renderToc();
+      await renderChapterArea(true);
+    }
+    return;
+  }
+  stopOnlinePoll();
+  try {
+    R.meta = await api(`/api/book/${R.bookId}`);
+    R.chapter = await api(`/api/book/${R.bookId}/chapter/${R.idx}`);
+  } catch (e) { /* ignore */ }
+  if (job && job.status === 'done') toast(job.message || '章节下载完成', 'success');
+  else if (job && job.status === 'error') toast(job.error || '章节下载失败', 'error');
+  renderReader(true);
+}
+
+function maybeStartOnlinePoll() {
+  if (S.view !== 'reader' || !R.meta || !R.chapter) return;
+  const empty = !((R.chapter.paragraphs || []).length);
+  if (!empty) { stopOnlinePoll(); return; }
+  if (R.onlinePollTimer) return;
+  api(`/api/online/job/${R.bookId}`).then((res) => {
+    R.onlineJob = (res && res.job) || R.onlineJob || null;
+    if (R.onlineJob && R.onlineJob.status === 'running' && !R.onlinePollTimer) {
+      R.onlinePollTimer = setInterval(onlineTick, 1200);
+      onlineTick();
+    }
+  }).catch(() => {});
+}
+
+function renderChapterNav() {
+  const nav = $('#chapter-nav');
+  if (!nav || !R.meta) return;
+  const n = R.meta.chapters.length;
+  nav.innerHTML = `
+    <button class="btn" data-act="prev" ${R.idx === 0 ? 'disabled' : ''}>${ic('chevL')} 上一章</button>
+    <span class="muted">${R.idx + 1} / ${n}</span>
+    <button class="btn" data-act="next" ${R.idx === n - 1 ? 'disabled' : ''}>下一章 ${ic('chevR')}</button>`;
+}
+
+function currentJob() {
+  const j = S.state && S.state.active_job;
+  return j && j.status === 'running' ? j : null;
+}
+
+function jobCardHtml(job) {
+  const cp = job.chapter_progress || {};
+  const done = job.done_batches || 0, total = job.total_batches || 0;
+  const pct = total ? Math.min(100, Math.round(done / total * 100)) : 5;
+  return `<div class="job-card">
+    <div class="spinner"></div>
+    <div>
+      <div class="jc-title">AI 正在翻译${cp.total_batches ? `（本章 ${cp.done_batches}/${cp.total_batches} 批）` : '…'}</div>
+      <div class="jc-sub">${job.service_name ? `模型服务：${esc(job.service_name)}${job.service_model ? ' · ' + esc(job.service_model) : ''} · ` : ''}全书进度 ${done}/${total || '…'} 批 · ${esc(job.message || '')}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+    </div>
+    <button class="btn ghost small" data-act="cancel-job">取消</button>
+  </div>`;
+}
+
+function bookService() {
+  const cfg = (S.state && S.state.config) || {};
+  const svcs = cfg.services || [];
+  const bid = (R.meta && R.meta.book && R.meta.book.service_id) || '';
+  return svcs.find((s) => s.id === bid) || cfg.active || svcs[0] || null;
+}
+
+function untranslatedPanelHtml(runningThis, runningOther) {
+  const exam = examName(R.chapter.exam);
+  if (runningThis) return '';
+  const svc = bookService();
+  const cfg = (S.state && S.state.config) || {};
+  const svcLine = svc
+    ? `<div class="uc-svc">翻译服务：<b>${esc(svc.name)}</b> · ${esc(svc.model)}${svc.id === cfg.active_service ? '（默认）' : ''}<span class="muted"> — 可在书库「翻译设置」里更换</span></div>`
+    : '<div class="uc-svc" style="color:var(--red)">还没有配置模型服务，请先到「设置 → 模型服务」添加</div>';
+  return `<div class="untranslated-card">
+    <div class="uc-icon">${ic('pen')}</div>
+    <h3>本章还没有英文译文</h3>
+    <p>按 <b>${esc(exam)}</b> 难度翻译本章：AI 会尽量只用考纲内的常用词，超纲词会被标出来。</p>
+    ${svcLine}
+    ${runningOther ? '<p class="muted">后台正在翻译其他章节，等它完成后再翻译本章。</p>' : ''}
+    <div class="uc-actions">
+      <button class="btn primary" data-act="tr-chapter" ${runningOther ? 'disabled' : ''}>翻译本章</button>
+      <button class="btn" data-act="tr-next5" ${runningOther ? 'disabled' : ''}>翻译本章及后 4 章</button>
+      <button class="btn ghost" data-act="tr-all" ${runningOther ? 'disabled' : ''}>翻译全书未完成章节</button>
+    </div>
+  </div>`;
+}
+
+async function renderChapterArea(keepScroll = true) {
+  const token = (R.renderToken = (R.renderToken || 0) + 1);
+  const ch = R.chapter;
+  const area = $('#chapter');
+  if (!area || !ch) return;
+  const sc = $('#reader-scroll');
+  let prevRatio = 0;
+  if (sc && keepScroll) {
+    const max = sc.scrollHeight - sc.clientHeight;
+    prevRatio = max > 0 ? sc.scrollTop / max : 0;
+  }
+  const mode = S.prefs.mode;
+  const examKey = ch.exam || 'cet4';
+  const exam = examName(examKey);
+  const job = currentJob();
+  const jobHere = job && job.book_id === R.bookId;
+  const runningThis = jobHere && (job.chapter_progress ? job.chapter_progress.index === R.idx : job.current_chapter === R.idx);
+  const runningOther = jobHere && !runningThis && job.current_chapter !== R.idx && (!job.chapter_progress || job.chapter_progress.index !== R.idx);
+
+  // ===== 英文原版书（Gutenberg 等）：直接英文精读，不翻译 =====
+  if (ch.lang === 'en' || isOrigBook()) {
+    const head = `<header class="chapter-head">
+        <div class="ch-eyebrow">英文原版 · Chapter ${R.idx + 1}</div>
+        <h1 class="ch-title">${esc(ch.title)}</h1>
+        <div class="ch-meta">按「${esc(exam)}」考纲标注超纲词 · 点词看中文释义与英英释义 · 拖选句子看 AI 解析</div>
+      </header>`;
+    if (!(ch.paragraphs || []).length) {
+      area.innerHTML = head + onlineDownloadHtml();
+      applyScroll(area, sc, keepScroll, prevRatio);
+      maybeStartOnlinePoll();
+      return;
+    }
+    const keys0 = new Set();
+    for (const t of ch.paragraphs) for (const p of tokenizeEn(t)) if (p.t === 'w') keys0.add(wordKey(p.s));
+    await ensureDict(Array.from(keys0), examKey);
+    if (token !== R.renderToken) return;
+    let body0 = '';
+    ch.paragraphs.forEach((enText, i) => {
+      body0 += `<div class="para" data-i="${i}"><div class="en-text">${renderEnTokens(enText, examKey)}</div></div>`;
+    });
+    area.innerHTML = head + body0;
+    applyScroll(area, sc, keepScroll, prevRatio);
+    return;
+  }
+
+  const head = `<header class="chapter-head">
+      <div class="ch-eyebrow">Chapter ${R.idx + 1}</div>
+      <h1 class="ch-title">${esc(ch.en_title || ch.title)}</h1>
+      ${ch.en_title ? `<div class="ch-sub">${esc(ch.title)}</div>` : ''}
+      <div class="ch-meta">考纲：${esc(exam)} · 共 ${ch.paragraphs.length} 段</div>
+    </header>`;
+
+  // 刚从公版书库加入、章节内容还在后台下载
+  if (!(ch.paragraphs || []).length) {
+    area.innerHTML = head + onlineDownloadHtml();
+    applyScroll(area, sc, keepScroll, prevRatio);
+    maybeStartOnlinePoll();
+    return;
+  }
+
+  // 中文原文模式，或者本章还没翻译
+  if (mode === 'zh' || !ch.en) {
+    let html = head;
+    if (mode !== 'zh') {
+      html += untranslatedPanelHtml(runningThis, runningOther);
+      if (runningThis) html += jobCardHtml(job);
+    }
+    html += ch.paragraphs.map((p) => `<div class="para"><div class="zh-text">${esc(p)}</div></div>`).join('');
+    area.innerHTML = html;
+    applyScroll(area, sc, keepScroll, prevRatio);
+    return;
+  }
+
+  // 收集生词并查本地词典
+  const enList = ch.en;
+  const keys = new Set();
+  for (const t of enList) {
+    if (!t) continue;
+    for (const p of tokenizeEn(t)) if (p.t === 'w') keys.add(wordKey(p.s));
+  }
+  await ensureDict(Array.from(keys), examKey);
+  if (token !== R.renderToken) return;
+
+  let missing = 0;
+  let body = '';
+  ch.paragraphs.forEach((zh, i) => {
+    const en = enList[i];
+    if (!en) {
+      missing++;
+      body += `<div class="para-missing">⋯ 第 ${i + 1} 段尚未翻译${runningThis ? '（正在翻译中）' : ''}</div>`;
+      return;
+    }
+    const open = R.zhState.has(i) ? R.zhState.get(i) : (mode === 'bi');
+    body += `<div class="para ${open && mode === 'en' ? 'zh-open' : ''}" data-i="${i}">
+      <button class="para-btn" data-act="toggle-zh" title="${open ? '隐藏中文原文' : '显示中文原文'}">${open && mode === 'en' ? '原' : '译'}</button>
+      <div class="en-text">${renderEnTokens(en, examKey)}</div>
+      <div class="zh-orig" ${open ? '' : 'hidden'}>${esc(zh)}</div>
+    </div>`;
+  });
+
+  let top = '';
+  if (runningThis) top += jobCardHtml(job);
+  else if (missing) {
+    top += `<div class="job-card"><div>
+      <div class="jc-title">本章还有 ${missing} 段没有翻译</div>
+      <div class="jc-sub">${runningOther ? '后台正在翻译其他章节，等它结束后可以继续。' : '点击继续翻译，只补翻缺失的段落。'}</div>
+      ${runningOther ? '' : '<button class="btn small primary" data-act="continue-chapter">继续翻译本章</button>'}
+    </div></div>`;
+  }
+  area.innerHTML = head + top + body;
+  applyScroll(area, sc, keepScroll, prevRatio);
+}
+
+function applyScroll(area, sc, keepScroll, prevRatio) {
+  if (!sc) return;
+  if (keepScroll) {
+    requestAnimationFrame(() => {
+      const max = sc.scrollHeight - sc.clientHeight;
+      sc.scrollTop = prevRatio * max;
+    });
+  }
+}
+
+// ----- 英文分词渲染 -----
+function tokenizeEn(text) {
+  const re = /[A-Za-z]+(?:['’\-][A-Za-z]+)*/g;
+  const out = [];
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push({ t: 'raw', s: text.slice(last, m.index) });
+    const before = text.slice(0, m.index).trimEnd();
+    const atStart = before === '' || /[.!?…]["”’')\]]*$/.test(before);
+    out.push({ t: 'w', s: m[0], start: m.index, atStart });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ t: 'raw', s: text.slice(last) });
+  return out;
+}
+
+function wordKey(w) {
+  return w.toLowerCase().replace(/’/g, "'").replace(/'s$/, '').replace(/['\-]+$/, '');
+}
+
+async function ensureDict(words, examKey) {
+  const missing = [];
+  const seen = new Set();
+  for (const w of words) {
+    if (!w || seen.has(w)) continue;
+    seen.add(w);
+    if (!((examKey + '|' + w) in S.dict)) missing.push(w);
+  }
+  for (let i = 0; i < missing.length; i += 8000) {
+    const res = await api('/api/dict', { words: missing.slice(i, i + 8000), exam: examKey });
+    for (const [k, v] of Object.entries(res.words || {})) S.dict[examKey + '|' + k] = v;
+  }
+}
+
+function renderEnTokens(text, examKey) {
+  const parts = tokenizeEn(text);
+  // 预计算"下一个单词"：句首大写词如果后面紧跟着另一个大写词（如 Lin Feng），按人名/专名处理，不标超纲
+  const nextWord = new Array(parts.length).fill(null);
+  let nw = null;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    nextWord[i] = nw;
+    if (parts[i].t === 'w') nw = parts[i];
+  }
+  let html = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.t === 'raw') { html += esc(p.s); continue; }
+    const key = wordKey(p.s);
+    const info = S.dict[examKey + '|' + key];
+    const cap = /^[A-Z]/.test(p.s);
+    const nx = nextWord[i];
+    const followsCap = !!(nx && /^[A-Z]/.test(nx.s) && /^\s+$/.test(text.slice(p.start + p.s.length, nx.start)));
+    const proper = cap && (!p.atStart || followsCap);
+    let cls = 'w';
+    let gloss = '';
+    if (proper) cls += ' proper';
+    else if (info) {
+      if (info.level === 'beyond') {
+        cls += ' beyond';
+        if (S.prefs.showGloss && info.gloss) gloss = `<span class="gloss">${esc(info.gloss)}</span>`;
+      } else if (info.target) cls += ' target';
+    }
+    const v = S.vocabMap[key];
+    if (v) cls += ' saved saved-' + v.familiarity;
+    html += `<span class="${cls}" data-w="${escAttr(key)}" data-off="${p.start}">${esc(p.s)}</span>${gloss}`;
+  }
+  return html;
+}
+
+function sentenceAround(text, start, end) {
+  const stop = /[.!?…]["”’')\]]*\s/g;
+  let s = 0, m;
+  while ((m = stop.exec(text))) {
+    if (m.index + m[0].length <= start) s = stop.lastIndex;
+    else break;
+  }
+  stop.lastIndex = end;
+  const n = stop.exec(text);
+  let e = text.length;
+  if (n) e = n.index + n[0].length;
+  return text.slice(s, e).trim();
+}
+
+function highlightWord(text, word) {
+  const e = esc(text);
+  if (!word) return e;
+  const w = esc(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  try {
+    const re = new RegExp('\\b' + w + '(?:s|es|ed|ing|d)?\\b', 'gi');
+    return e.replace(re, (m) => `<mark>${m}</mark>`);
+  } catch (err) { return e; }
+}
+
+function blankWord(text, word) {
+  const w = String(word || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!w) return esc(text);
+  try {
+    const re = new RegExp('\\b' + w + '(?:s|es|ed|ing|d)?\\b', 'gi');
+    return esc(text).replace(re, '<span class="blank">______</span>');
+  } catch (err) { return esc(text); }
+}
+
+function saveScroll() {
+  if (S.view !== 'reader' || !R.chapter) return;
+  const sc = $('#reader-scroll');
+  if (!sc) return;
+  const max = sc.scrollHeight - sc.clientHeight;
+  const ratio = max > 0 ? sc.scrollTop / max : 0;
+  api(`/api/book/${R.bookId}/progress`, { chapter: R.idx, scroll: ratio }).catch(() => {});
+}
+
+function updateWordDom(key) {
+  const v = S.vocabMap[key];
+  let spans = [];
+  try { spans = $$('.w[data-w="' + CSS.escape(key) + '"]'); } catch (e) { spans = []; }
+  spans.forEach((el) => {
+    el.classList.remove('saved', 'saved-new', 'saved-fuzzy', 'saved-known');
+    if (v) el.classList.add('saved', 'saved-' + v.familiarity);
+  });
+}
+
+// ----- 单词弹窗 -----
+function hidePopup() {
+  R.popup = null;
+  const pop = $('#word-pop');
+  if (pop) { pop.hidden = true; pop.innerHTML = ''; }
+}
+
+function showWordPopup(el) {
+  if (!R.chapter) return;
+  const paraEl = el.closest('.para');
+  if (!paraEl) return;
+  const i = +paraEl.dataset.i;
+  const orig = R.chapter.lang === 'en';
+  const enText = orig ? ((R.chapter.paragraphs || [])[i] || '') : ((R.chapter.en || [])[i] || '');
+  const zhText = orig ? '' : ((R.chapter.paragraphs || [])[i] || '');
+  const key = el.dataset.w;
+  const display = el.textContent;
+  const start = +(el.dataset.off || 0);
+  const sentence = sentenceAround(enText, start, start + display.length) || enText.slice(0, 300);
+  const info = S.dict[(R.chapter.exam || 'cet4') + '|' + key] || null;
+  R.popup = { kind: 'word', key, display, sentence, zhText, info, aiText: '', aiError: '', aiLoading: false };
+  renderWordPopup();
+  recordLookup(key, display);
+}
+
+function recordLookup(word, display) {
+  // 记录点词次数（用于「学习统计」，失败不影响阅读）
+  api('/api/stats/lookup', { word, display }).catch(() => {});
+}
+
+function renderWordPopup() {
+  const p = R.popup;
+  const pop = $('#word-pop');
+  if (!p || p.kind !== 'word') { if (pop) pop.hidden = true; return; }
+  const info = p.info || {};
+  const vocab = S.vocabMap[p.key];
+  const curFam = vocab ? vocab.familiarity : null;
+  const examNm = examName(R.chapter ? R.chapter.exam : '');
+  const badges = [];
+  if (info.level === 'beyond') badges.push('<span class="badge beyond">超纲词</span>');
+  if (info.target) badges.push(`<span class="badge target">${esc(examNm)}目标词</span>`);
+  (info.tag_names || []).forEach((t) => { if (!(info.target && t === examNm)) badges.push(`<span class="badge">${esc(t)}</span>`); });
+  if (vocab) badges.push('<span class="badge ok">已在生词本</span>');
+  const trans = info.translation
+    ? esc(info.translation)
+    : '<span class="muted">本地词典没有收录这个词。点下面的「AI 语境解读」看看它在句子里的意思。</span>';
+  const defText = (info.definition || '').replace(/\\n/g, '\n');
+  const sentenceHtml = highlightWord(p.sentence, p.display);
+  const aiHtml = p.aiLoading
+    ? '<span class="muted">AI 正在思考…</span>'
+    : (p.aiError ? `<span style="color:var(--red)">${esc(p.aiError)}</span>` : esc(p.aiText));
+  pop.innerHTML = `
+    <button class="icon-btn pop-close" id="pop-close" title="关闭">${ic('x')}</button>
+    <div class="pop-word-row">
+      <span class="pop-word">${esc(p.display)}</span>
+      <button class="icon-btn" data-say="${escAttr(p.key)}" title="朗读">${ic('volume')}</button>
+      ${info.lemma ? `<span class="pop-lemma">原形：${esc(info.lemma)}</span>` : ''}
+    </div>
+    ${info.phonetic ? `<div class="pop-phon">/${esc(info.phonetic)}/</div>` : ''}
+    <div class="pop-badges">${badges.join('')}</div>
+    <div class="pop-trans">${trans}</div>
+    ${defText ? `<details class="pop-def"><summary>英英释义</summary><div class="pop-def-body">${esc(defText)}</div></details>` : ''}
+    <div class="pop-ctx">
+      <div class="ctx-label">原句</div>
+      <div class="ctx-en">${sentenceHtml}</div>
+      ${p.zhText ? `<div class="ctx-zh muted">${esc(p.zhText)}</div>` : ''}
+    </div>
+    <div class="fam-group" data-word="${escAttr(p.key)}">
+      <span class="fam-label">熟悉度</span>
+      <button data-fam="new" class="${curFam === 'new' ? 'on' : ''}">陌生</button>
+      <button data-fam="fuzzy" class="${curFam === 'fuzzy' ? 'on' : ''}">模糊</button>
+      <button data-fam="known" class="${curFam === 'known' ? 'on' : ''}">掌握</button>
+      ${vocab ? '' : '<span class="hint" style="margin:0 0 0 2px">点一下即加入生词本</span>'}
+    </div>
+    <button class="btn ai-btn" data-act="ai-word">${ic('sparkles')} AI 语境解读</button>
+    <div class="pop-ai" id="pop-ai" ${p.aiLoading || p.aiText || p.aiError ? '' : 'hidden'}>${aiHtml}</div>`;
+  pop.hidden = false;
+}
+
+async function runWordExplain() {
+  const p = R.popup;
+  if (!p || p.kind !== 'word') return;
+  p.aiLoading = true;
+  p.aiError = '';
+  p.aiText = '';
+  renderWordPopup();
+  try {
+    const res = await api('/api/explain', { kind: 'word', word: p.key, sentence: p.sentence, exam: (R.chapter && R.chapter.exam) || 'cet4' });
+    p.aiText = res.text;
+  } catch (e) { p.aiError = e.message; }
+  p.aiLoading = false;
+  if (R.popup === p) renderWordPopup();
+}
+
+function renderSentencePopup() {
+  const p = R.popup;
+  const pop = $('#word-pop');
+  if (!p || p.kind !== 'sentence') { pop.hidden = true; return; }
+  const aiHtml = p.aiLoading
+    ? '<span class="muted">AI 正在思考…</span>'
+    : (p.aiError ? `<span style="color:var(--red)">${esc(p.aiError)}</span>` : esc(p.aiText));
+  pop.innerHTML = `
+    <button class="icon-btn pop-close" id="pop-close" title="关闭">${ic('x')}</button>
+    <div class="pop-badges"><span class="badge target">${ic('sparkles', 12)}&nbsp;AI 句子解析</span></div>
+    <div class="pop-sentence">${esc(p.sentence)}</div>
+    <div class="pop-ai">${aiHtml}</div>`;
+  pop.hidden = false;
+}
+
+function showSentencePopup(sentence) {
+  R.popup = { kind: 'sentence', sentence, aiText: '', aiError: '', aiLoading: true };
+  renderSentencePopup();
+  const p = R.popup;
+  api('/api/explain', { kind: 'sentence', sentence, exam: (R.chapter && R.chapter.exam) || 'cet4' })
+    .then((res) => { p.aiText = res.text; })
+    .catch((e) => { p.aiError = e.message; })
+    .finally(() => { p.aiLoading = false; if (R.popup === p) renderSentencePopup(); });
+}
+
+function onTextSelected() {
+  const sel = window.getSelection();
+  const chip = $('#sel-chip');
+  if (!sel || sel.isCollapsed || !sel.rangeCount) { hideChip(); return; }
+  const txt = sel.toString().trim();
+  if (txt.length < 2 || txt.length > 350 || !/[A-Za-z]/.test(txt)) { hideChip(); return; }
+  const node = sel.anchorNode;
+  const el = node && (node.nodeType === 1 ? node : node.parentElement);
+  if (!el || !el.closest('.en-text') || !el.closest('#chapter')) { hideChip(); return; }
+  const rect = sel.getRangeAt(0).getBoundingClientRect();
+  S.selText = txt;
+  chip.hidden = false;
+  chip.style.left = Math.max(8, Math.min(window.innerWidth - 160, rect.left + rect.width / 2 - 70)) + 'px';
+  chip.style.top = Math.max(54, rect.top - 42) + 'px';
+}
+
+function hideChip() { const chip = $('#sel-chip'); if (chip) chip.hidden = true; }
+
+async function setFamiliarity(key, fam) {
+  const p = R.popup;
+  const info = (p && p.info) || (R.chapter && S.dict[(R.chapter.exam || 'cet4') + '|' + key]) || {};
+  const vocab = S.vocabMap[key];
+  const body = {
+    action: vocab ? 'update' : 'add',
+    word: key,
+    familiarity: fam,
+    display: p && p.display ? p.display : (vocab && vocab.display) || key,
+    phonetic: info.phonetic || (vocab && vocab.phonetic) || '',
+    translation: info.translation || (vocab && vocab.translation) || '',
+    tags: info.tags || (vocab && vocab.tags) || [],
+    tag_names: info.tag_names || (vocab && vocab.tag_names) || [],
+    context_en: p && p.sentence ? p.sentence : (vocab && vocab.context_en) || '',
+    context_zh: p && p.zhText ? p.zhText.slice(0, 400) : (vocab && vocab.context_zh) || '',
+    book_id: R.bookId || '',
+    book_title: (R.meta && R.meta.book && R.meta.book.title) || '',
+    chapter: R.idx >= 0 ? R.idx : 0,
+  };
+  try {
+    const res = await api('/api/vocab', body);
+    S.vocabMap[key] = res.entry;
+    const i = S.vocabWords.findIndex((w) => w.word === key);
+    if (i >= 0) S.vocabWords[i] = res.entry; else S.vocabWords.push(res.entry);
+    updateWordDom(key);
+    updateBadges();
+    if (R.popup && R.popup.kind === 'word' && R.popup.key === key) renderWordPopup();
+    toast(`「${res.entry.display || key}」已标记为「${FAM_NAME[fam]}」`, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ---------------- 生词本 ----------------
+// ---------------- 首页（阅读总览 + 学习统计 + 公版书库搜索） ----------------
+function greeting() {
+  const h = new Date().getHours();
+  if (h < 5) return '夜深了';
+  if (h < 11) return '早上好';
+  if (h < 13) return '中午好';
+  if (h < 18) return '下午好';
+  return '晚上好';
+}
+
+function formatDuration(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  if (sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60);
+  if (m < 60) return m + ' 分钟';
+  return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分钟';
+}
+
+async function refreshHomeData() {
+  try { await refreshState(); } catch (e) { /* ignore */ }
+  try { S.stats = await api('/api/stats'); } catch (e) { /* 保留旧数据 */ }
+}
+
+async function showHome(tab) {
+  S.view = 'home';
+  S.homeTab = tab === 'stats' ? 'stats' : 'overview';
+  updateNav();
+  hidePopup();
+  hideChip();
+  closeReview();
+  S.onlineResults = null;
+  S.onlineQuery = '';
+  setTitlebar(S.homeTab === 'stats' ? '首页 · 学习统计' : '首页');
+  await refreshHomeData();
+  renderHome();
+}
+
+function renderHome() {
+  const st = S.state;
+  if (!st) { $('#app').innerHTML = '<main class="page"><div class="page-inner"><div class="empty">加载失败，请刷新页面重试。</div></div></main>'; return; }
+  const books = st.books || [];
+  const cfg = st.config || {};
+  const svcs = cfg.services || [];
+  const tabs = `<div class="page-tabs">
+    <a href="#/home/overview" class="${S.homeTab === 'overview' ? 'on' : ''}">${ic('home', 15)}阅读总览</a>
+    <a href="#/home/stats" class="${S.homeTab === 'stats' ? 'on' : ''}">${ic('chart', 15)}学习统计</a>
+  </div>`;
+  const src = S.onlineSource || 'all';
+  const search = `<div class="home-search">
+    <div class="search-bar hs-bar">
+      <span class="sb-ic">${ic('search')}</span>
+      <input id="online-search" type="text" placeholder="搜索公版书库：中文古典（维基文库）· 英文原版（Project Gutenberg）…" value="${escAttr(S.onlineQuery || '')}" autocomplete="off" spellcheck="false">
+      <button class="btn primary small" id="online-search-btn">搜索</button>
+    </div>
+    <div class="hs-sources">
+      <span class="hs-hint">只收录公版 / 开放许可作品：维基文库（中文古典，加入后可翻译精读）· Project Gutenberg（英文原版，直接精读）</span>
+      <div class="src-chips">
+        <button class="src-chip ${src === 'all' ? 'on' : ''}" data-osrc="all">全部</button>
+        <button class="src-chip ${src === 'wikisource' ? 'on' : ''}" data-osrc="wikisource">维基文库 · 中文古典</button>
+        <button class="src-chip ${src === 'gutenberg' ? 'on' : ''}" data-osrc="gutenberg">Project Gutenberg · 英文原版</button>
+      </div>
+    </div>
+    <div id="online-results" hidden></div>
+  </div>`;
+  const body = S.homeTab === 'overview' ? homeOverviewHtml(st, S.stats, books) : homeStatsHtml(S.stats);
+  $('#app').innerHTML = `<main class="page"><div class="page-inner home">
+    <div class="home-head">
+      <div>
+        <h1>${greeting()}，今天也读一点</h1>
+        <div class="lib-sub">看小说学英语 · 读过的每一分钟和点过的每个词都会记下来</div>
+      </div>
+      <div class="lib-stats">
+        <span class="stat-chip">模型服务 <b>${esc(svcs.length ? (cfg.active || svcs[0]).name : '未配置')}</b></span>
+        <span class="stat-chip">考纲 <b>${esc(examName(cfg.exam))}</b></span>
+      </div>
+    </div>
+    ${search}
+    ${tabs}
+    <div id="home-body">${body}</div>
+  </div></main>`;
+  bindHomeEvents();
+  if (S.onlineQuery && S.onlineResults) renderOnlineResults();
+  else if (S.onlineQuery) runOnlineSearch();
+}
+
+function bindHomeEvents() {
+  const inp = $('#online-search');
+  if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runOnlineSearch(); } });
+  const btn = $('#online-search-btn');
+  if (btn) btn.onclick = runOnlineSearch;
+}
+
+function homeOverviewHtml(st, stats, books) {
+  const v = (stats && stats.vocab) || {};
+  const rd = (stats && stats.reading) || { total: 0, today: 0, daily: [], books: [] };
+  const reading = books.filter((b) => b.last_read_at > 0).sort((a, b) => b.last_read_at - a.last_read_at);
+  const recent = reading.length ? reading : books.slice().sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  const cont = recent.slice(0, 3);
+  const contHtml = cont.length ? `<div class="cont-grid">${cont.map((b) => {
+    const pct = b.chapter_count ? Math.min(100, Math.round(((b.last_chapter + 1) / b.chapter_count) * 100)) : 0;
+    const rdBook = (rd.books || []).find((x) => x.book_id === b.id);
+    const sub = b.lang === 'en' ? (rdBook && rdBook.seconds ? `已读 ${formatDuration(rdBook.seconds)}` : '英文原版 · 直接精读') : `已译 ${b.translated_count}/${b.chapter_count} 章`;
+    return `<div class="cont-card" data-cont-id="${b.id}" data-cont-ch="${b.last_chapter || 0}" role="button" tabindex="0">
+      <div class="book-cover" style="--h:${hashHue(b.id + b.title)}"><span class="bc-char">${esc((b.title || '书').trim().slice(0, 1))}</span></div>
+      <div class="cont-main">
+        <div class="cont-title" title="${escAttr(b.title)}">${esc(b.title)}</div>
+        <div class="cont-meta">第 ${(b.last_chapter || 0) + 1} / ${b.chapter_count} 章 · ${b.lang === 'en' ? '<span class="tag orig">英文原版</span>' : `<span class="tag">${esc(examName(b.exam))}</span>`}</div>
+        <div class="progress-line"><div class="bar"><i style="width:${pct}%"></i></div><span>${sub}</span></div>
+        <div class="cont-actions"><span class="btn primary small">${b.last_read_at ? '继续阅读' : '开始阅读'} ${ic('chevR')}</span></div>
+      </div>
+    </div>`;
+  }).join('')}</div>` : '<div class="empty cont-empty">书架还是空的<br>到「书库」导入本地书籍，或在上面的搜索框里搜公版书库（维基文库 / Project Gutenberg）</div>';
+  const totalCh = books.reduce((a, b) => a + (b.chapter_count || 0), 0);
+  const rdDaily = (rd.daily || []).slice(-7);
+  const rdMax = Math.max(1, ...rdDaily.map((d) => d.seconds || 0));
+  const rdMini = (rd.total > 0) ? `<div class="rd-mini" title="最近 7 天阅读时长">${rdDaily.map((d) => {
+    const [, m, dd] = d.date.split('-');
+    return `<div class="rd-col" title="${d.date}：${formatDuration(d.seconds || 0)}"><i style="height:${Math.max(6, Math.round(((d.seconds || 0) / rdMax) * 100))}%" class="${d.seconds ? '' : 'zero'}"></i><span>${Number(dd)}</span></div>`;
+  }).join('')}</div>` : '';
+  return `
+    <div class="stats-grid">
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">藏书</span><span class="sc-ic">${ic('book')}</span></div><div class="sc-num">${books.length}<span>本</span></div><div class="sc-sub">共 ${totalCh} 章</div></div>
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">阅读时长</span><span class="sc-ic">${ic('clock')}</span></div><div class="sc-num small">${esc(formatDuration(rd.total || 0))}</div><div class="sc-sub">今日 ${esc(formatDuration(rd.today || 0))} · 连续学习 <b>${(stats && stats.streak_days) || 0}</b> 天</div></div>
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">累计点词</span><span class="sc-ic">${ic('search')}</span></div><div class="sc-num">${(stats && stats.total_clicks) || 0}<span>次</span></div><div class="sc-sub">查过 ${(stats && stats.unique_words) || 0} 个不同的词</div></div>
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">生词本</span><span class="sc-ic">${ic('bookmark')}</span></div><div class="sc-num">${v.total || 0}<span>个</span></div><div class="sc-sub">陌生 ${v.new || 0} · 模糊 ${v.fuzzy || 0} · 掌握 ${v.known || 0}</div></div>
+    </div>
+    ${rdMini ? `<section class="card rd-card"><h2>${ic('clock')} 最近 7 天阅读时长 <span class="sub">今天 ${esc(formatDuration(rd.today || 0))}，累计 ${esc(formatDuration(rd.total || 0))}</span></h2>${rdMini}</section>` : ''}
+    <div class="home-section-head"><h2>${reading.length ? '继续阅读' : '最近添加'}</h2><a class="link" href="#/library">全部书籍 ${ic('chevR')}</a></div>
+    ${contHtml}
+    <div class="home-section-head"><h2>快捷入口</h2></div>
+    <div class="quick-row">
+      <a class="quick-card" href="#/library">${ic('upload')}<b>导入书籍</b><span>本地文件 / 粘贴文本 / 网页链接</span></a>
+      <button class="quick-card" data-act="focus-online-search">${ic('globe')}<b>搜索公版书库</b><span>维基文库 · Project Gutenberg</span></button>
+      <a class="quick-card" href="#/vocab">${ic('bookmark')}<b>复习生词</b><span>${v.total ? `还有 ${Math.max(0, (v.total || 0) - (v.known || 0))} 个没掌握` : '生词本还是空的'}</span></a>
+      <a class="quick-card" href="#/home/stats">${ic('chart')}<b>学习统计</b><span>点词次数与排行、最近查过的词</span></a>
+    </div>`;
+}
+
+function topRowHtml(e, i, maxCount) {
+  const pct = maxCount ? Math.max(4, Math.round((e.count / maxCount) * 100)) : 0;
+  return `<div class="rank-item top-row">
+      <span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span>
+      <div class="rank-main">
+        <div class="rank-word">${esc(e.display || e.word)} ${e.phonetic ? `<span class="rank-phon">/${esc(e.phonetic)}/</span>` : ''}</div>
+        <div class="rank-trans">${esc(e.translation || '—')}</div>
+        <div class="rank-bar"><i style="width:${pct}%"></i></div>
+      </div>
+      <span class="rank-badge ${e.saved ? 'fam-' + (e.familiarity || 'new') : 'none'}">${e.saved ? '生词本 · ' + FAM_NAME[e.familiarity || 'new'] : '未收藏'}</span>
+      <div class="rank-side"><div class="rank-count">${e.count} 次</div><div class="rank-time">${timeAgo(e.last)}</div></div>
+    </div>`;
+}
+
+function recentRowHtml(e) {
+  return `<div class="rank-item">
+      <div class="rank-main">
+        <div class="rank-word">${esc(e.display || e.word)} ${e.phonetic ? `<span class="rank-phon">/${esc(e.phonetic)}/</span>` : ''}</div>
+        <div class="rank-trans">${esc(e.translation || '—')}</div>
+      </div>
+      <span class="rank-badge ${e.saved ? 'fam-' + (e.familiarity || 'new') : 'none'}">${e.saved ? '生词本 · ' + FAM_NAME[e.familiarity || 'new'] : '未收藏'}</span>
+      <div class="rank-side"><div class="rank-count">${e.count} 次</div><div class="rank-time">${timeAgo(e.last)}</div></div>
+    </div>`;
+}
+
+function homeStatsHtml(stats) {
+  if (!stats) return '<div class="empty">读取统计失败，请稍后重试。</div>';
+  const v = stats.vocab || {};
+  const maxDay = Math.max(1, ...stats.daily.map((d) => d.clicks));
+  const chart = stats.daily.map((d, i) => {
+    const h = Math.round((d.clicks / maxDay) * 100);
+    const [, m, dd] = d.date.split('-');
+    const showLbl = i === stats.daily.length - 1 || i % 2 === 0;
+    const tip = `${d.date}：点词 ${d.clicks} 次${d.seconds ? ` · 阅读 ${formatDuration(d.seconds)}` : ''}${d.added ? ` · 新增生词 ${d.added} 个` : ''}`;
+    return `<div class="bar-col" title="${tip}">
+       <div class="bar-val">${d.clicks || ''}</div>
+       <div class="bar-track"><div class="bar-fill ${d.clicks ? '' : 'zero'}" style="height:${d.clicks ? Math.max(7, h) : 3}%"></div></div>
+       <div class="bar-lbl">${showLbl ? `${Number(m)}-${Number(dd)}` : ''}</div>
+     </div>`;
+  }).join('');
+  const range = S.statsRange || 'all';
+  const rangeLabel = { all: '全部', '30d': '近 30 天', '7d': '近 7 天' };
+  const top = stats.top || { all: stats.top_words || [] };
+  const rangeList = top[range] || [];
+  const maxCnt = rangeList.length ? rangeList[0].count : 1;
+  const shown = S.statsExpand ? rangeList : rangeList.slice(0, 10);
+  const emptyTop = range === 'all'
+    ? '还没有查询记录<br>阅读英文时点一下单词，这里就会开始统计'
+    : `近 ${range === '7d' ? '7' : '30'} 天没有点词记录`;
+  const topHtml = shown.length
+    ? shown.map((e, i) => topRowHtml(e, i, maxCnt)).join('')
+    : `<div class="rank-empty">${emptyTop}</div>`;
+  return `
+    <div class="stats-grid">
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">累计点词次数</span><span class="sc-ic">${ic('clock')}</span></div><div class="sc-num">${stats.total_clicks || 0}<span>次</span></div><div class="sc-sub">今天 ${stats.today_clicks || 0} 次</div></div>
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">查过的不同单词</span><span class="sc-ic">${ic('book')}</span></div><div class="sc-num">${stats.unique_words || 0}<span>个</span></div><div class="sc-sub">连续学习 <b>${stats.streak_days || 0}</b> 天</div></div>
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">生词本</span><span class="sc-ic">${ic('bookmark')}</span></div><div class="sc-num">${v.total || 0}<span>个</span></div><div class="sc-sub">陌生 ${v.new || 0} · 模糊 ${v.fuzzy || 0} · 掌握 ${v.known || 0}</div></div>
+      <div class="stat-card"><div class="sc-top"><span class="sc-label">近 7 天新增</span><span class="sc-ic">${ic('flame')}</span></div><div class="sc-num">${v.added_7d || 0}<span>个</span></div><div class="sc-sub">今天 ${v.added_today || 0} 个 · 复习过 ${v.reviewed || 0} 个</div></div>
+    </div>
+    <section class="card chart-card">
+      <h2>每日点词次数 <span class="sub">柱顶数字是当天点击次数；鼠标悬停可看当天点词、阅读时长与新增生词</span></h2>
+      <div class="chart" id="click-chart">${chart}</div>
+    </section>
+    <div class="stats-cols">
+      <section class="card">
+        <div class="card-head-row">
+          <h2>${ic('flame')} 点击最多的词</h2>
+          <div class="chips range-chips" id="stats-range">
+            ${['7d', '30d', 'all'].map((k) => `<button class="chip ${range === k ? 'on' : ''}" data-range="${k}">${rangeLabel[k]}</button>`).join('')}
+          </div>
+        </div>
+        <div class="rank-list" id="rank-top">${topHtml}</div>
+        ${rangeList.length > 10 ? `<button class="btn ghost small rank-more" data-act="stats-expand">${S.statsExpand ? '收起' : `展开全部（共 ${rangeList.length} 个词）`}</button>` : ''}
+      </section>
+      <section class="card">
+        <div class="card-head-row"><h2>${ic('clock')} 最近查过的词</h2></div>
+        <div class="rank-list" id="rank-recent">${stats.recent.length ? stats.recent.map((e) => recentRowHtml(e)).join('') : '<div class="rank-empty">还没有查询记录<br>阅读英文时点一下单词，这里就会开始统计</div>'}</div>
+      </section>
+    </div>`;
+}
+
+// ----- 公版书库搜索（维基文库 / Project Gutenberg） -----
+let onlineSeq = 0;
+
+async function runOnlineSearch() {
+  const input = $('#online-search');
+  const box = $('#online-results');
+  if (!input || !box) return;
+  const q = input.value.trim();
+  S.onlineQuery = q;
+  if (!q) { S.onlineResults = null; box.hidden = true; box.innerHTML = ''; return; }
+  const seq = ++onlineSeq;
+  box.hidden = false;
+  box.innerHTML = '<div class="search-loading"><span class="spinner tiny"></span> 正在搜索公版书库（维基文库 · Project Gutenberg）…</div>';
+  try {
+    const res = await api('/api/online/search', { query: q, source: S.onlineSource || 'all' });
+    if (seq !== onlineSeq) return;
+    S.onlineResults = res;
+    renderOnlineResults();
+  } catch (e) {
+    if (seq !== onlineSeq) return;
+    S.onlineResults = null;
+    box.innerHTML = `<div class="empty">搜索失败：${esc(e.message)}</div>`;
+  }
+}
+
+function renderOnlineResults() {
+  const box = $('#online-results');
+  const res = S.onlineResults;
+  if (!box || !res) return;
+  box.hidden = false;
+  const errors = res.errors || {};
+  const errHtml = Object.entries(errors).map(([k, v]) => `<div class="online-err">⚠ ${k === 'wikisource' ? '维基文库' : 'Project Gutenberg'} 暂时搜不了：${esc(v)}（检查一下网络或系统代理）</div>`).join('');
+  const list = res.results || [];
+  if (!list.length) {
+    box.innerHTML = `${errHtml}<div class="empty">没有搜到「${esc(res.query)}」相关的公版书<br><span class="muted" style="font-size:12.5px">换个关键词试试：中文古典用简体/繁体都行（如 红楼梦、西遊記），英文原版用英文搜（如 pride and prejudice）</span></div>`;
+    return;
+  }
+  box.innerHTML = `${errHtml}
+    <div class="search-meta">公版书库「${esc(res.query)}」找到 <b>${list.length}</b> 本<span class="muted"> · 点「加入书库」：中文古典按考纲翻译精读，英文原版直接精读</span></div>
+    <div class="online-list">${list.map((r, i) => `<div class="online-item" data-oi="${i}">
+        <span class="ol-src ${r.source}">${r.source === 'wikisource' ? '维基文库' : 'Gutenberg'}</span>
+        <div class="ol-main">
+          <div class="ol-title">${esc(r.title)}${r.lang === 'en' ? ' <span class="ol-tag">英文原版</span>' : ''}</div>
+          ${r.subtitle ? `<div class="ol-sub">${esc(r.subtitle)}</div>` : ''}
+          ${r.snippet ? `<div class="ol-snip">${esc(r.snippet)}</div>` : ''}
+        </div>
+        <button class="btn small primary" data-act="online-add">加入书库</button>
+      </div>`).join('')}</div>`;
+}
+
+async function addOnlineBook(btn) {
+  const item = btn.closest('.online-item');
+  const res = S.onlineResults;
+  if (!item || !res) return;
+  const r = (res.results || [])[+item.dataset.oi];
+  if (!r || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '加入中…';
+  try {
+    const out = await api('/api/online/add', { source: r.source, id: r.id });
+    const b = out.book;
+    if (out.async) toast(`《${b.title}》已加入书库，正在后台下载 ${out.job ? out.job.total : ''} 章…`, 'success');
+    else toast(`《${b.title}》已加入书库${b.lang === 'en' ? '（英文原版，可直接精读）' : ''}，共 ${b.chapter_count} 章`, 'success');
+    location.hash = `#/book/${b.id}/0`;
+  } catch (e) {
+    toast(e.message || '加入失败', 'error');
+    btn.disabled = false;
+    btn.textContent = '加入书库';
+  }
+}
+
+// ---------------- 生词本 ----------------
+async function showVocab() {
+  S.view = 'vocab';
+  updateNav();
+  setTitlebar('生词本');
+  hidePopup();
+  closeReview();
+  try {
+    const v = await api('/api/vocab');
+    S.vocabWords = v.words || [];
+    S.vocabMap = {};
+    S.vocabWords.forEach((w) => { S.vocabMap[w.word] = w; });
+  } catch (e) { /* ignore */ }
+  updateBadges();
+  renderVocab();
+}
+
+function vocabCard(w) {
+  return `<div class="vocab-card fam-${w.familiarity}" data-word="${escAttr(w.word)}">
+    <div class="vc-head">
+      <span class="vc-word">${esc(w.display || w.word)} <button class="icon-btn" data-say="${escAttr(w.word)}" title="朗读">${ic('volume')}</button></span>
+      ${w.phonetic ? `<span class="vc-phon">/${esc(w.phonetic)}/</span>` : ''}
+      <span class="vc-badges">${(w.tag_names || []).map((t) => `<span class="badge">${esc(t)}</span>`).join('')}</span>
+      <button class="icon-btn vc-del" data-act="vocab-del" title="从生词本删除">${ic('trash')}</button>
+    </div>
+    <div class="vc-trans">${w.translation ? esc(w.translation) : '<span class="muted">（没有本地释义）</span>'}</div>
+    ${w.context_en ? `<div class="vc-ctx">
+      <p class="vc-en">${highlightWord(w.context_en, w.display || w.word)}</p>
+      ${w.context_zh ? `<p class="vc-zh">${esc(w.context_zh)}</p>` : ''}
+      ${w.book_title ? `<p class="vc-src">《${esc(w.book_title)}》 · 第 ${(w.chapter || 0) + 1} 章</p>` : ''}
+    </div>` : ''}
+    <div class="fam-group" data-word="${escAttr(w.word)}">
+      <span class="fam-label">熟悉度</span>
+      <button data-fam="new" class="${w.familiarity === 'new' ? 'on' : ''}">陌生</button>
+      <button data-fam="fuzzy" class="${w.familiarity === 'fuzzy' ? 'on' : ''}">模糊</button>
+      <button data-fam="known" class="${w.familiarity === 'known' ? 'on' : ''}">掌握</button>
+      ${w.review_count ? `<span class="hint" style="margin:0 0 0 4px">复习过 ${w.review_count} 次</span>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderVocab() {
+  const words = S.vocabWords || [];
+  const f = V.filter;
+  const filtered = words.filter((w) => f === 'all' || w.familiarity === f).sort((a, b) => (b.added_at || 0) - (a.added_at || 0));
+  const counts = { all: words.length, new: 0, fuzzy: 0, known: 0 };
+  words.forEach((w) => { counts[w.familiarity] = (counts[w.familiarity] || 0) + 1; });
+  let listHtml;
+  if (!words.length) listHtml = '<div class="empty">生词本还是空的<br>阅读英文时点任意单词，再点「陌生 / 模糊 / 掌握」就会收藏到这里</div>';
+  else if (!filtered.length) listHtml = '<div class="empty">这个分类下还没有单词</div>';
+  else listHtml = filtered.map(vocabCard).join('');
+  $('#app').innerHTML = `<main class="page"><div class="page-inner">
+    <div class="page-head">
+      <div><h1>生词本 <span class="muted">共 ${words.length} 个</span></h1></div>
+      <div class="vocab-tools">
+        <div class="chips" id="vocab-filter">
+          ${[['all', '全部'], ['new', '陌生'], ['fuzzy', '模糊'], ['known', '掌握']].map(([k, n]) => `<button class="chip ${f === k ? 'on' : ''}" data-filter="${k}">${n} ${counts[k] || 0}</button>`).join('')}
+        </div>
+        <button class="btn primary" data-act="review-start" ${words.length ? '' : 'disabled'}>${ic('play')} 开始复习</button>
+      </div>
+    </div>
+    <div class="vocab-list" id="vocab-list">${listHtml}</div>
+  </div></main>`;
+}
+
+async function changeVocabFam(word, fam) {
+  try {
+    const res = await api('/api/vocab', { action: 'update', word, familiarity: fam });
+    if (res.entry) {
+      S.vocabMap[word] = res.entry;
+      const i = S.vocabWords.findIndex((w) => w.word === word);
+      if (i >= 0) S.vocabWords[i] = res.entry;
+    }
+    renderVocab();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function deleteVocab(word) {
+  try {
+    await api('/api/vocab', { action: 'delete', word });
+    S.vocabWords = S.vocabWords.filter((w) => w.word !== word);
+    delete S.vocabMap[word];
+    updateBadges();
+    renderVocab();
+    toast('已从生词本删除');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ----- 复习 -----
+function startReview() {
+  let queue = (S.vocabWords || []).filter((w) => w.familiarity !== 'known');
+  if (!queue.length) queue = (S.vocabWords || []).slice();
+  queue = queue.slice().sort(() => Math.random() - 0.5);
+  V.review = { queue, i: 0, revealed: false, stats: { new: 0, fuzzy: 0, known: 0 } };
+  renderReview();
+}
+
+function renderReview() {
+  const rv = V.review;
+  if (!rv) return;
+  const root = $('#modal-root');
+  if (rv.i >= rv.queue.length) {
+    root.innerHTML = `<div class="review-mask"><div class="review-card"><div class="rv-summary">
+      <h2>本轮复习完成 🎉</h2>
+      <p class="muted">共 ${rv.queue.length} 个词 · 认识 ${rv.stats.known} · 模糊 ${rv.stats.fuzzy} · 不认识 ${rv.stats.new}</p>
+      <div class="row"><button class="btn primary" data-act="rv-close">返回生词本</button></div>
+    </div></div></div>`;
+    return;
+  }
+  const w = rv.queue[rv.i];
+  const pct = Math.round(((rv.i + 1) / rv.queue.length) * 100);
+  root.innerHTML = `<div class="review-mask"><div class="review-card">
+    <div class="rv-top"><span>复习</span><span class="rv-progress"><i style="width:${pct}%"></i></span><span>${rv.i + 1} / ${rv.queue.length}</span><button class="icon-btn" data-act="rv-close" title="退出复习">${ic('x')}</button></div>
+    ${w.context_en ? `<div class="rv-ctx">${blankWord(w.context_en, w.display || w.word)}</div>` : '<div class="rv-ctx muted">（这个词没有保存例句，直接回忆它的意思）</div>'}
+    ${rv.revealed ? `<div class="rv-answer">
+        <div class="rv-word">${esc(w.display || w.word)} <button class="icon-btn" data-say="${escAttr(w.word)}" title="朗读">${ic('volume')}</button></div>
+        ${w.phonetic ? `<div class="rv-phon">/${esc(w.phonetic)}/</div>` : ''}
+        <div class="rv-trans">${esc(w.translation || '（无释义）')}</div>
+        ${w.context_zh ? `<div class="rv-zh">${esc(w.context_zh)}</div>` : ''}
+      </div>
+      <div class="rv-grade">
+        <button class="btn danger-soft" data-fam="new">不认识</button>
+        <button class="btn warn-soft" data-fam="fuzzy">模糊</button>
+        <button class="btn ok-soft" data-fam="known">认识</button>
+      </div>`
+      : '<button class="btn primary rv-reveal" data-act="rv-reveal">显示释义</button>'}
+  </div></div>`;
+}
+
+async function gradeReview(fam) {
+  const rv = V.review;
+  if (!rv || rv.i >= rv.queue.length) return;
+  const w = rv.queue[rv.i];
+  rv.stats[fam] = (rv.stats[fam] || 0) + 1;
+  rv.i++;
+  rv.revealed = false;
+  renderReview();
+  try {
+    const res = await api('/api/vocab', { action: 'update', word: w.word, familiarity: fam, review: true });
+    if (res.entry) {
+      S.vocabMap[w.word] = res.entry;
+      const i = S.vocabWords.findIndex((x) => x.word === w.word);
+      if (i >= 0) S.vocabWords[i] = res.entry;
+    }
+  } catch (e) { /* ignore */ }
+}
+
+function closeReview() {
+  if (!V.review) return;
+  V.review = null;
+  $('#modal-root').innerHTML = '';
+  if (S.view === 'vocab') renderVocab();
+  updateBadges();
+}
+
+// ---------------- 设置（二级目录：AI 接口 / 考纲 / 存储 / 关于） ----------------
+async function showSettings(tab) {
+  S.view = 'settings';
+  S.settingsTab = SETTING_TABS.some((t) => t.key === tab) ? tab : 'ai';
+  updateNav();
+  hidePopup();
+  closeReview();
+  try { S.state = await api('/api/state'); updateBadges(); } catch (e) { /* ignore */ }
+  S.storage = null;
+  if (S.settingsTab === 'storage') {
+    try { S.storage = await api('/api/storage'); } catch (e) { /* ignore */ }
+  }
+  const t = SETTING_TABS.find((x) => x.key === S.settingsTab);
+  setTitlebar('设置 · ' + t.name);
+  renderSettings();
+}
+
+function renderSettings() {
+  const st = S.state;
+  if (!st) return;
+  const tab = S.settingsTab || 'ai';
+  const subnav = `<aside class="subnav">${SETTING_TABS.map((t) => `<a href="#/settings/${t.key}" class="subnav-item ${t.key === tab ? 'on' : ''}"><span class="sn-ic">${ic(t.icon)}</span><span>${t.name}</span></a>`).join('')}</aside>`;
+  let body = '';
+  if (tab === 'ai') body = aiTabHtml(st);
+  else if (tab === 'exam') body = examTabHtml(st);
+  else if (tab === 'storage') body = storageTabHtml(st);
+  else body = aboutTabHtml(st);
+  $('#app').innerHTML = `<main class="page"><div class="page-inner">
+    <div class="page-head"><h1>设置</h1></div>
+    <div class="settings-layout">${subnav}<section class="settings-content" id="settings-content">${body}</section></div>
+  </div></main>`;
+  if (S.svcForm) renderModelPicker();
+}
+
+function activeService(st) {
+  const cfg = ((st || S.state || {}).config) || {};
+  return cfg.active || (cfg.services || [])[0] || null;
+}
+
+function serviceLogoHtml(svc) {
+  const p = PROVIDERS.find((x) => x.key === svc.provider) || PROVIDERS[PROVIDERS.length - 1];
+  return `<span class="prov-logo" style="background:${p.color}">${esc(p.logo)}</span>`;
+}
+
+function endpointPreview(base) {
+  const b = String(base || '').trim().replace(/\/+$/, '');
+  if (!b) return '（填好 API 地址后显示）';
+  if (b.endsWith('/chat/completions')) return b;
+  if (/\/v\d+(?:beta)?$/i.test(b)) return b + '/chat/completions';
+  return b + '/v1/chat/completions';
+}
+
+function aiTabHtml(st) {
+  const cfg = st.config;
+  const svcs = cfg.services || [];
+  const cards = svcs.map((s) => `<div class="svc-card ${s.id === cfg.active_service ? 'default' : ''}" data-sid="${s.id}">
+      ${serviceLogoHtml(s)}
+      <div class="svc-main">
+        <div class="svc-name">${esc(s.name)} ${s.id === cfg.active_service ? '<span class="badge target">默认</span>' : ''}</div>
+        <div class="svc-meta"><span>${esc(s.model)}</span><span>·</span><span class="svc-url" title="${escAttr(s.base_url)}">${esc(s.base_url)}</span></div>
+        <div class="svc-key">API 密钥：${s.has_key ? esc(s.key_hint || '已设置') : '<span style="color:var(--red)">未填写</span>'}${(s.models || []).length > 1 ? ` · 已添加 ${(s.models || []).length} 个模型` : ''}</div>
+      </div>
+      <div class="svc-actions">
+        <button class="btn small" data-act="svc-test" title="用这个服务当前选中的模型测试一次连接">测试</button>
+        ${s.id === cfg.active_service ? '' : '<button class="btn small" data-act="svc-default">设为默认</button>'}
+        <button class="btn small" data-act="svc-edit">编辑</button>
+        <button class="btn ghost small danger" data-act="svc-del">删除</button>
+      </div>
+    </div>`).join('');
+
+  let form = '';
+  const f = S.svcForm;
+  if (f) {
+    const prov = PROVIDERS.find((p) => p.key === f.provider) || PROVIDERS[PROVIDERS.length - 1];
+    const provCards = PROVIDERS.map((p) => `<button class="prov ${p.key === f.provider ? 'on' : ''}" data-prov="${p.key}">
+        <span class="prov-logo" style="background:${p.color}">${esc(p.logo)}</span>
+        <span class="prov-text"><b>${esc(p.name)}</b><i>${esc(p.desc)}</i></span>
+      </button>`).join('');
+    const keyLink = `<a class="link" id="key-link" href="${escAttr(prov.keyUrl || '#')}" target="_blank" rel="noopener" ${prov.keyUrl ? '' : 'hidden'}>获取密钥 ${ic('external')}</a>`;
+    const keyPh = f.hasKey ? `已保存（${f.keyHint || '已设置'}），留空表示不修改` : (prov.key === 'ollama' ? '本地模型随便填，例如 ollama' : '粘贴你的 API 密钥，例如 sk-...');
+    form = `<section class="card" id="svc-form-card">
+      <h2>${f.id ? '编辑模型服务' : '添加模型服务'} <span class="muted" id="prov-current" style="font-weight:500;font-size:13px">当前：${esc(prov.name)}</span></h2>
+      <p class="hint">选一个服务商（API 地址会自动填好），一般只要填 <b>API 密钥</b>，再点「同步模型」从服务商拉取模型列表、勾选要添加的模型即可。也可以选「自定义」手动填任意 OpenAI 兼容接口，或用「Ollama 本地模型」在本机离线跑。</p>
+      <div class="prov-grid">${provCards}</div>
+      <label class="field"><span>服务名称 <span class="sub">起个名字方便翻译时选择；留空就用服务商名</span></span>
+        <input id="svc-name" type="text" maxlength="40" value="${escAttr(f.name)}" placeholder="${escAttr(prov.name)}"></label>
+      <label class="field"><span class="f-label">API 密钥 ${keyLink}</span>
+        <input id="svc-key" type="password" value="" placeholder="${escAttr(keyPh)}" autocomplete="new-password"></label>
+      <label class="field"><span class="f-label">API 地址 <span class="sub">已按服务商自动填好，一般不用改${prov.key === 'ollama' ? '；需先在电脑上安装并运行 Ollama' : ''}</span></span>
+        <input id="svc-base" type="text" value="${escAttr(f.base_url)}" placeholder="https://api.deepseek.com/v1" autocomplete="off" spellcheck="false"></label>
+      <div class="field">
+        <div class="f-label"><span>模型 <span class="sub" id="svc-model-status">${esc(f.modelStatus || '点右侧「同步模型」获取该服务商可用的模型，再勾选要添加的')}</span></span>
+          <span class="model-tools">
+            <button class="btn small" data-act="svc-manual-toggle">${f.manualMode ? '收起手动输入' : '手动输入'}</button>
+            <button class="btn small primary" data-act="svc-sync">⟳ 同步模型</button>
+          </span>
+        </div>
+        <div class="model-manual" id="svc-manual-row" ${f.manualMode ? '' : 'hidden'}>
+          <input id="svc-manual-input" type="text" placeholder="手动输入模型名，例如 deepseek-chat" autocomplete="off" spellcheck="false">
+          <button class="btn small" data-act="svc-manual-add">添加</button>
+        </div>
+        <div class="model-list" id="svc-models"></div>
+      </div>
+      <p class="hint">实际请求地址：<code id="svc-endpoint">${esc(endpointPreview(f.base_url))}</code></p>
+      <div class="row">
+        <button class="btn" data-act="svc-test-form">测试连接</button>
+        <button class="btn primary" data-act="svc-save">${f.id ? '保存修改' : '保存服务'}</button>
+        <button class="btn ghost" data-act="svc-cancel">取消</button>
+        <span id="svc-status" class="status-text"></span>
+      </div>
+    </section>`;
+  }
+  return `<section class="card">
+    <h2>模型服务 <span class="muted" style="font-weight:500;font-size:13px">已配置 ${svcs.length} 个</span></h2>
+    <p class="hint">可以添加多个不同服务商 / 不同模型的配置。翻译和「AI 语境解读」默认用标了「默认」的服务；也可以为某本书在书库的「翻译设置」里单独指定翻译用哪个服务。API 密钥只保存在本机。</p>
+    <div class="svc-list">${cards || '<div class="svc-empty">还没有模型服务。点下面的按钮添加第一个吧。</div>'}</div>
+    ${f ? '' : `<div class="row"><button class="btn primary" id="svc-add" data-act="svc-add">${ic('plus')} 添加模型服务</button></div>`}
+  </section>${form}`;
+}
+
+function renderModelPicker() {
+  const box = $('#svc-models');
+  const f = S.svcForm;
+  if (!box || !f) return;
+  const enabled = f.models || [];
+  const ids = [...new Set([...(f.available || []), ...enabled])];
+  let html = '';
+  if (!ids.length) {
+    html = '<div class="model-empty">还没有模型列表。<br>填好 API 密钥后点右上角「⟳ 同步模型」获取；如果服务商不支持自动获取，可以点「手动输入」。</div>';
+  } else {
+    if (ids.length > 8) html += `<input class="model-filter" id="svc-model-filter" type="text" placeholder="筛选模型…（共 ${ids.length} 个）" value="${escAttr(f.filter || '')}" autocomplete="off" spellcheck="false">`;
+    const q = (f.filter || '').trim().toLowerCase();
+    const shown = q ? ids.filter((id) => id.toLowerCase().includes(q)) : ids;
+    html += shown.slice(0, 300).map((id) => {
+      const on = enabled.includes(id);
+      const cur = f.model === id;
+      return `<div class="model-row ${cur ? 'on' : ''}">
+        <label class="model-check"><input type="checkbox" data-model-toggle="${escAttr(id)}" ${on ? 'checked' : ''}><span class="model-name" title="${escAttr(id)}">${esc(id)}</span></label>
+        ${on ? (cur ? '<span class="badge target">当前使用</span>' : `<button class="btn small" data-act="svc-pick-default" data-model="${escAttr(id)}">设为当前</button>`) : '<span class="model-off">未添加</span>'}
+      </div>`;
+    }).join('');
+    if (!shown.length) html += `<div class="model-empty">没有匹配「${esc(f.filter)}」的模型</div>`;
+    else if (shown.length > 300) html += '<div class="model-empty">仅显示前 300 个，可用上方筛选缩小范围。</div>';
+  }
+  box.innerHTML = html;
+}
+
+function openServiceForm(id) {
+  const svcs = ((S.state && S.state.config && S.state.config.services) || []);
+  const svc = id ? svcs.find((x) => x.id === id) : null;
+  if (svc) {
+    const models = (svc.models && svc.models.length) ? svc.models.slice() : [svc.model];
+    S.svcForm = { id: svc.id, provider: svc.provider || 'custom', name: svc.name, base_url: svc.base_url, hasKey: svc.has_key, keyHint: svc.key_hint || '',
+      models, model: svc.model, available: [], filter: '', manualMode: false, modelStatus: '' };
+  } else {
+    const p = PROVIDERS[0];
+    S.svcForm = { id: null, provider: p.key, name: '', base_url: p.base, hasKey: false, keyHint: '',
+      models: [], model: '', available: [], filter: '', manualMode: false, modelStatus: '' };
+  }
+  renderSettings();
+  const card = $('#svc-form-card');
+  if (card && card.scrollIntoView) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function selectProvider(key) {
+  const p = PROVIDERS.find((x) => x.key === key);
+  if (!p || !S.svcForm) return;
+  const f = S.svcForm;
+  const prev = PROVIDERS.find((x) => x.key === f.provider);
+  f.provider = key;
+  // 换了服务商，之前同步/勾选的模型不再适用于新服务商
+  f.available = [];
+  f.models = [];
+  f.model = '';
+  f.filter = '';
+  f.modelStatus = '';
+  $$('.prov').forEach((el) => el.classList.toggle('on', el.dataset.prov === key));
+  const b = $('#svc-base');
+  const n = $('#svc-name');
+  const k = $('#svc-key');
+  if (p.key !== 'custom') {
+    if (b) b.value = p.base;
+  }
+  if (n && (!n.value.trim() || (prev && n.value.trim() === prev.name))) n.value = p.key === 'custom' ? '' : p.name;
+  if (k) k.placeholder = p.key === 'ollama' ? '本地模型随便填，例如 ollama' : '粘贴你的 API 密钥，例如 sk-...';
+  const link = $('#key-link');
+  if (link) { if (p.keyUrl) { link.href = p.keyUrl; link.hidden = false; } else { link.hidden = true; } }
+  const cur = $('#prov-current');
+  if (cur) cur.textContent = '当前：' + p.name;
+  const ep = $('#svc-endpoint');
+  if (ep && b) ep.textContent = endpointPreview(b.value);
+  const ms = $('#svc-model-status');
+  if (ms) ms.textContent = '点右侧「同步模型」获取该服务商可用的模型，再勾选要添加的';
+  renderModelPicker();
+}
+
+function readServiceForm() {
+  const f = S.svcForm || {};
+  return {
+    id: f.id || undefined,
+    provider: f.provider || 'custom',
+    name: (($('#svc-name') || {}).value || '').trim(),
+    base_url: (($('#svc-base') || {}).value || '').trim(),
+    api_key: (($('#svc-key') || {}).value || '').trim(),
+    model: f.model || '',
+    models: (f.models || []).slice(),
+  };
+}
+
+async function syncServiceModels() {
+  const f = S.svcForm;
+  if (!f) return;
+  const status = $('#svc-model-status');
+  const base = (($('#svc-base') || {}).value || '').trim();
+  const key = (($('#svc-key') || {}).value || '').trim();
+  if (!base) { toast('请先填写 API 地址', 'error'); return; }
+  if (!key && !(f.id && f.hasKey)) { toast('请先填写 API 密钥，再同步模型', 'error'); return; }
+  if (status) status.textContent = '正在从服务商同步模型列表…';
+  try {
+    const res = await api('/api/services/sync_models', { service_id: f.id, base_url: base, api_key: key || undefined });
+    if (!res.ok) {
+      if (status) status.textContent = '✗ ' + res.error;
+      toast(res.error, 'error');
+      return;
+    }
+    f.available = res.models || [];
+    f.filter = '';
+    f.modelStatus = '';
+    if (status) status.textContent = `已获取 ${f.available.length} 个模型：勾选要添加的（可多选），再选一个「当前使用」`;
+    renderModelPicker();
+    toast(`同步成功：获取到 ${f.available.length} 个模型`, 'success');
+  } catch (e) {
+    if (status) status.textContent = '✗ ' + e.message;
+    toast(e.message, 'error');
+  }
+}
+
+async function testServiceForm() {
+  const status = $('#svc-status');
+  const v = readServiceForm();
+  if (status) { status.textContent = '正在测试连接…'; status.className = 'status-text'; }
+  try {
+    const res = await api('/api/test_api', { service_id: v.id, base_url: v.base_url, model: v.model, api_key: v.api_key || undefined });
+    if (!res.ok) { if (status) { status.textContent = `✗ ${res.error}`; status.className = 'status-text err'; } return; }
+    if (status) { status.textContent = `✓ 连接成功，模型回复：${res.reply || 'OK'}`; status.className = 'status-text ok'; }
+  } catch (e) { if (status) { status.textContent = `✗ ${e.message}`; status.className = 'status-text err'; } }
+}
+
+async function saveServiceForm() {
+  const status = $('#svc-status');
+  const v = readServiceForm();
+  if (!v.base_url) { toast('请填写 API 地址', 'error'); return; }
+  if (!v.id && !v.api_key && !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(v.base_url)) { toast('请填写 API 密钥', 'error'); return; }
+  if (!v.models.length || !v.model) { toast('请先点「同步模型」并勾选至少一个模型，或点「手动输入」填模型名', 'error'); return; }
+  const payload = { id: v.id, provider: v.provider, name: v.name, base_url: v.base_url, model: v.model, models: v.models };
+  if (v.api_key) payload.api_key = v.api_key;
+  try {
+    const res = await api('/api/services/save', payload);
+    S.state.config = res.config;
+    S.svcForm = null;
+    renderSettings();
+    toast(`模型服务「${res.service.name}」已保存（${res.service.model}）`, 'success');
+  } catch (e) {
+    if (status) { status.textContent = e.message; status.className = 'status-text err'; }
+    toast(e.message, 'error');
+  }
+}
+
+function manualAddModel() {
+  const f = S.svcForm;
+  const inp = $('#svc-manual-input');
+  if (!f || !inp) return;
+  const val = inp.value.trim();
+  if (!val) { toast('请输入模型名', 'error'); return; }
+  f.models = f.models || [];
+  if (!f.models.includes(val)) f.models.push(val);
+  f.model = val;
+  f.filter = '';
+  inp.value = '';
+  renderModelPicker();
+  toast(`已添加模型：${val}（设为当前使用）`, 'success');
+}
+
+async function serviceAction(act, id) {
+  const svcs = ((S.state && S.state.config && S.state.config.services) || []);
+  const svc = svcs.find((x) => x.id === id);
+  if (!svc) return;
+  if (act === 'svc-test') {
+    toast(`正在测试「${svc.name}」…`);
+    try {
+      const res = await api('/api/test_api', { service_id: id });
+      if (res.ok) toast(`「${svc.name}」连接成功，回复：${res.reply || 'OK'}`, 'success');
+      else toast(`「${svc.name}」连接失败：${res.error}`, 'error');
+    } catch (e) { toast(e.message, 'error'); }
+  } else if (act === 'svc-default') {
+    try {
+      const res = await api('/api/services/active', { id });
+      S.state.config = res.config;
+      renderSettings();
+      toast(`默认模型服务已设为「${svc.name}」`, 'success');
+    } catch (e) { toast(e.message, 'error'); }
+  } else if (act === 'svc-del') {
+    if (!confirm(`确定删除模型服务「${svc.name}」吗？\n已翻译的内容和生词本不受影响，只是以后翻译不能再选它。`)) return;
+    try {
+      const res = await api('/api/services/delete', { id });
+      S.state.config = res.config;
+      if (S.svcForm && S.svcForm.id === id) S.svcForm = null;
+      renderSettings();
+      toast('已删除');
+    } catch (e) { toast(e.message, 'error'); }
+  }
+}
+
+function examTabHtml(st) {
+  const cfg = st.config;
+  const exams = st.exams || [];
+  return `<section class="card">
+    <h2>默认考纲</h2>
+    <p class="hint">新导入的书默认使用这个考纲。翻译时 AI 会尽量只用考纲内的词；阅读时按这个考纲标出超纲词和目标词。每本书的考纲可以在书库的「翻译设置」里单独改。</p>
+    <div class="exam-grid">${exams.map((e) => `<button class="exam-opt ${e.key === cfg.exam ? 'on' : ''}" data-exam="${e.key}"><b>${esc(e.name)}</b><span>${esc(e.desc)}</span></button>`).join('')}</div>
+  </section>
+  <section class="card">
+    <h2>阅读时的标注说明</h2>
+    <div class="legend">
+      <div class="legend-row"><span class="legend-sample"><span class="w beyond">reluctantly</span><span class="gloss">不情愿地；勉强地</span></span><span class="legend-text"><b>超纲词</b>：不在考纲词表里，也不是高频基础词。后面直接带中文小注释，可以在阅读工具栏关掉注释。</span></div>
+      <div class="legend-row"><span class="legend-sample"><span class="w target">abandon</span></span><span class="legend-text"><b>目标词</b>：你这个考纲比低一级考试多出来的词，建议重点留意。</span></div>
+      <div class="legend-row"><span class="legend-sample"><span class="legend-saved s-fuzzy">whispered</span></span><span class="legend-text"><b>生词本里的词</b>：黄 = 陌生，橙 = 模糊，绿 = 掌握，读到时会被高亮。</span></div>
+    </div>
+    <p class="hint">判定依据：本地 ECDICT 词典的考纲标签 + 词频前 2500 + 牛津 3000 核心词。翻译提示词对 AI 是软约束，所以阅读端用词表逐词检查兜底。</p>
+  </section>`;
+}
+
+function storageTabHtml(st) {
+  const sr = S.storage;
+  const desktop = !!window.novelDesktop;
+  const dir = (sr && sr.data_dir) || st.data_dir;
+  const usage = sr ? `
+    <div class="usage-list">
+      <div class="usage-row"><span>书籍文件</span><b>${sr.books_count} 个文件</b><em>${formatBytes(sr.books_bytes)}</em></div>
+      <div class="usage-row"><span>生词本</span><b>vocab.json</b><em>${formatBytes(sr.vocab_bytes)}</em></div>
+      <div class="usage-row"><span>学习统计</span><b>stats.json</b><em>${formatBytes(sr.stats_bytes)}</em></div>
+      <div class="usage-row"><span>配置（含 API Key）</span><b>config.json</b><em>${formatBytes(sr.config_bytes)}</em></div>
+      <div class="usage-row"><span>本地词典 ECDICT</span><b>${sr.dict_count} 词条</b><em>${formatBytes(sr.dict_bytes)}（随程序自带，只读）</em></div>
+    </div>` : '<p class="hint">读取中…</p>';
+  return `<section class="card">
+    <h2>数据存储位置</h2>
+    <p class="hint">书库、译文、生词本、学习统计、设置和 API Key 都保存在这一个总文件夹里。以后导入的书（包括粘贴文本创建的书）也都放到这里。</p>
+    <div class="path-box"><span class="path-ic">${ic('folder')}</span><code id="storage-path">${esc(dir)}</code></div>
+    <div class="row">
+      ${desktop ? `<button class="btn primary" data-act="storage-change">${ic('folder')} 更改位置…</button><button class="btn" data-act="storage-open">${ic('external')} 打开文件夹</button>` : '<span class="hint" style="margin:0">网页版的数据目录由启动参数决定；用桌面客户端可以在这里更改位置。</span>'}
+    </div>
+    <p class="hint">更改位置时，会把现有的书库、生词本、统计和设置<b>复制</b>到新文件夹（旧位置的数据保留，相当于多一份备份；新位置已有同名文件时保留新位置的），之后后台服务自动重启并刷新页面。想换回去，再选回原来的文件夹即可。</p>
+  </section>
+  <section class="card">
+    <h2>占用空间</h2>
+    ${usage}
+  </section>`;
+}
+
+function aboutTabHtml(st) {
+  const runtime = window.novelDesktop ? `桌面客户端 · Electron ${esc(window.novelDesktop.version || '')}` : '浏览器网页版';
+  return `<section class="card">
+    <h2>关于 小说精读器</h2>
+    <dl class="kv">
+      <dt>版本</dt><dd>v1.1.0</dd>
+      <dt>运行方式</dt><dd>${runtime}</dd>
+      <dt>本地词典</dt><dd>ECDICT · ${st.dict_count} 词条（含中文释义、英文释义、音标、考纲标签、词频、词形变化；MIT 协议）
+        <a class="link" href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noopener">github.com/skywind3000/ECDICT ${ic('external')}</a></dd>
+      <dt>数据目录</dt><dd>${esc(st.data_dir)}</dd>
+    </dl>
+    <p class="hint">看小说学英语：导入或粘贴中文小说 → AI 按考纲难度翻成英文 → 点词查中英释义、拖选看 AI 解析、超纲词带中文注释、生词本 + 点词统计。</p>
+  </section>
+  <section class="card">
+    <h2>快捷键</h2>
+    <dl class="kv">
+      <dt>← / →</dt><dd>上一章 / 下一章</dd>
+      <dt>Esc</dt><dd>关闭弹窗、退出复习</dd>
+    </dl>
+  </section>`;
+}
+
+async function changeStorage() {
+  if (!window.novelDesktop || !window.novelDesktop.storage) return;
+  const dir = await window.novelDesktop.storage.choose();
+  if (!dir) return;
+  const cur = (S.storage && S.storage.data_dir) || (S.state && S.state.data_dir) || '';
+  if (dir.toLowerCase() === cur.toLowerCase()) { toast('已经在用这个位置了'); return; }
+  if (!confirm(`把数据存储位置改到：\n${dir}\n\n现有的书库、生词本、统计和设置会复制过去（旧位置的数据保留）。改完会自动重启后台服务并刷新页面。`)) return;
+  showLoading('正在复制数据并切换存储位置…');
+  try {
+    const res = await window.novelDesktop.storage.switchTo(dir);
+    if (!res || !res.ok) { hideLoading(); toast((res && res.error) || '切换失败', 'error'); return; }
+    toast('已切换存储位置，正在重启…', 'success');
+  } catch (e) { hideLoading(); toast('切换失败：' + e.message, 'error'); }
+}
+
+async function openStorageFolder() {
+  if (!window.novelDesktop || !window.novelDesktop.storage) return;
+  const err = await window.novelDesktop.storage.openFolder();
+  if (err) toast('打开失败：' + err, 'error');
+}
+
+// ---------------- 全局点击分发 ----------------
+document.addEventListener('click', async (e) => {
+  const t = e.target;
+  if (!(t instanceof Element)) return;
+
+  const say = t.closest('[data-say]');
+  if (say) { e.preventDefault(); speak(say.dataset.say); return; }
+
+  if (t.closest('#pop-close')) { hidePopup(); return; }
+
+  // 首页「继续阅读」卡片
+  const contCard = t.closest('.cont-card[data-cont-id]');
+  if (contCard) {
+    location.hash = `#/book/${contCard.dataset.contId}/${contCard.dataset.contCh || 0}`;
+    return;
+  }
+
+  // 学习统计：时间范围切换 / 公版书库来源切换
+  const rangeBtn = t.closest('#stats-range [data-range]');
+  if (rangeBtn) { S.statsRange = rangeBtn.dataset.range; S.statsExpand = false; renderHome(); return; }
+  const srcBtn = t.closest('.src-chip[data-osrc]');
+  if (srcBtn) {
+    S.onlineSource = srcBtn.dataset.osrc;
+    $$('.src-chip').forEach((el) => el.classList.toggle('on', el.dataset.osrc === S.onlineSource));
+    if (S.onlineQuery) runOnlineSearch();
+    return;
+  }
+
+  // 书库搜索结果 → 跳到对应段落
+  const si = t.closest('.search-item');
+  if (si && S.searchResults && S.view === 'library') {
+    const r = S.searchResults[+si.dataset.si];
+    if (r) {
+      S.pendingJump = { bookId: r.book_id, chapter: Math.max(0, r.chapter_index), para: r.para_index };
+      const target = `#/book/${r.book_id}/${Math.max(0, r.chapter_index)}`;
+      if (location.hash === target) route(); else location.hash = target;
+    }
+    return;
+  }
+
+  // 点击超纲词的中文小注释，也打开这个词
+  const glossEl = t.closest('.gloss');
+  if (glossEl && glossEl.previousElementSibling && glossEl.previousElementSibling.classList.contains('w')) {
+    if (!String(window.getSelection()).trim()) { showWordPopup(glossEl.previousElementSibling); return; }
+  }
+
+  // 点击英文单词
+  const wEl = t.closest('#chapter .w');
+  if (wEl) {
+    if (String(window.getSelection() || '').trim().length > 1) return;   // 正在拖选文字
+    showWordPopup(wEl);
+    return;
+  }
+
+  // 生词本卡片里的熟悉度
+  const famBtn = t.closest('.fam-group [data-fam]');
+  if (famBtn) {
+    const group = famBtn.closest('.fam-group');
+    const word = group.dataset.word;
+    const fam = famBtn.dataset.fam;
+    if (t.closest('.vocab-card')) { changeVocabFam(word, fam); }
+    else if (S.view === 'reader') { setFamiliarity(word, fam); }
+    return;
+  }
+
+  // 复习评分
+  const rvBtn = t.closest('.rv-grade [data-fam]');
+  if (rvBtn) { gradeReview(rvBtn.dataset.fam); return; }
+
+  // 目录
+  const tocItem = t.closest('.toc-item');
+  if (tocItem && S.view === 'reader') {
+    const ch = +tocItem.dataset.ch;
+    if (ch !== R.idx) location.hash = `#/book/${R.bookId}/${ch}`;
+    return;
+  }
+
+  // 阅读模式切换
+  const modeBtn = t.closest('#mode-seg [data-mode]');
+  if (modeBtn) {
+    if (S.prefs.mode !== modeBtn.dataset.mode) {
+      S.prefs.mode = modeBtn.dataset.mode;
+      savePrefs();
+      R.zhState = new Map();
+      renderReader(true);
+    }
+    return;
+  }
+
+  // AI 服务商预设
+  const provBtn = t.closest('.prov[data-prov]');
+  if (provBtn) { selectProvider(provBtn.dataset.prov); return; }
+
+  // 生词本筛选
+  const filterBtn = t.closest('#vocab-filter [data-filter]');
+  if (filterBtn) { V.filter = filterBtn.dataset.filter; renderVocab(); return; }
+
+  // 默认考纲
+  const examBtn = t.closest('.exam-opt[data-exam]');
+  if (examBtn) {
+    try {
+      await api('/api/config', { exam: examBtn.dataset.exam });
+      S.state = await api('/api/state');
+      renderSettings();
+      toast(`默认考纲已设为「${examName(examBtn.dataset.exam)}」`, 'success');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+
+  // data-act 动作
+  const actEl = t.closest('[data-act]');
+  if (!actEl) return;
+  const act = actEl.dataset.act;
+
+  // --- 书库 ---
+  if (act === 'read' || act === 'manage' || act === 'delete') {
+    const card = actEl.closest('.book-card');
+    if (!card) return;
+    const id = card.dataset.id;
+    const b = ((S.state && S.state.books) || []).find((x) => x.id === id);
+    if (!b) return;
+    if (act === 'read') { location.hash = `#/book/${id}/${b.last_chapter || 0}`; }
+    else if (act === 'manage') { openManageModal(id); }
+    else if (act === 'delete') {
+      if (!confirm(`确定删除《${b.title}》吗？\n已翻译的译文、生词本里的关联记录不会跟着删，但这本书的进度和译文会被永久删除，无法恢复。`)) return;
+      try {
+        await api(`/api/book/${id}/delete`, {});
+        toast('已删除');
+        await refreshState();
+        renderBooksGrid();
+      } catch (err) { toast(err.message, 'error'); }
+    }
+    return;
+  }
+
+  // --- 其他页面 ---
+  if (S.view !== 'reader') {
+    const sidCarrier = actEl.closest('[data-sid]');
+    const sid = sidCarrier ? sidCarrier.dataset.sid : '';
+    if (act === 'svc-add') openServiceForm(null);
+    else if (act === 'svc-edit') openServiceForm(sid);
+    else if (act === 'svc-test' || act === 'svc-default' || act === 'svc-del') serviceAction(act, sid);
+    else if (act === 'svc-test-form') testServiceForm();
+    else if (act === 'svc-save') saveServiceForm();
+    else if (act === 'svc-cancel') { S.svcForm = null; renderSettings(); }
+    else if (act === 'svc-sync') syncServiceModels();
+    else if (act === 'svc-pick-default') { if (S.svcForm) { S.svcForm.model = actEl.dataset.model || ''; renderModelPicker(); } }
+    else if (act === 'svc-manual-add') manualAddModel();
+    else if (act === 'svc-manual-toggle') {
+      if (S.svcForm) {
+        S.svcForm.manualMode = !S.svcForm.manualMode;
+        const row = $('#svc-manual-row');
+        if (row) row.hidden = !S.svcForm.manualMode;
+        actEl.textContent = S.svcForm.manualMode ? '收起手动输入' : '手动输入';
+        if (S.svcForm.manualMode) { const inp = $('#svc-manual-input'); if (inp) inp.focus(); }
+      }
+    }
+    else if (act === 'storage-change') changeStorage();
+    else if (act === 'storage-open') openStorageFolder();
+    else if (act === 'online-add') addOnlineBook(actEl);
+    else if (act === 'stats-expand') { S.statsExpand = !S.statsExpand; renderHome(); }
+    else if (act === 'focus-online-search') { const el = $('#online-search'); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => el.focus(), 250); } }
+    else if (act === 'vocab-del') {
+      const card = actEl.closest('.vocab-card');
+      if (card) deleteVocab(card.dataset.word);
+    } else if (act === 'review-start') startReview();
+    else if (act === 'rv-reveal') { if (V.review) { V.review.revealed = true; renderReview(); } }
+    else if (act === 'rv-close') closeReview();
+    return;
+  }
+
+  switch (act) {
+    case 'toggle-zh': {
+      const para = actEl.closest('.para');
+      if (!para) return;
+      const i = +para.dataset.i;
+      const cur = R.zhState.has(i) ? R.zhState.get(i) : (S.prefs.mode === 'bi');
+      R.zhState.set(i, !cur);
+      renderChapterArea(true);
+      break;
+    }
+    case 'tr-chapter':
+    case 'continue-chapter':
+      if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
+      startTranslate(R.bookId, { mode: 'list', chapters: [R.idx] });
+      break;
+    case 'tr-next5':
+      if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
+      startTranslate(R.bookId, { mode: 'from', start: R.idx, count: 5 });
+      break;
+    case 'tr-all':
+      if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
+      startTranslate(R.bookId, { mode: 'remaining' });
+      break;
+    case 'online-refresh':
+      (async () => {
+        try {
+          R.meta = await api(`/api/book/${R.bookId}`);
+          R.chapter = await api(`/api/book/${R.bookId}/chapter/${R.idx}`);
+        } catch (err) { toast(err.message, 'error'); }
+        renderReader(true);
+      })();
+      break;
+    case 'cancel-job':
+      try { await api(`/api/book/${R.bookId}/cancel`, {}); toast('正在取消翻译…'); } catch (err) { toast(err.message, 'error'); }
+      break;
+    case 'prev':
+      if (R.idx > 0) location.hash = `#/book/${R.bookId}/${R.idx - 1}`;
+      break;
+    case 'next':
+      if (R.meta && R.idx < R.meta.chapters.length - 1) location.hash = `#/book/${R.bookId}/${R.idx + 1}`;
+      break;
+    case 'font-dec':
+      S.prefs.fontSize = Math.max(15, (S.prefs.fontSize || 20) - 1);
+      savePrefs();
+      break;
+    case 'font-inc':
+      S.prefs.fontSize = Math.min(28, (S.prefs.fontSize || 20) + 1);
+      savePrefs();
+      break;
+    case 'ai-word':
+      runWordExplain();
+      break;
+    default:
+      break;
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (!e.target) return;
+  if (e.target.id === 'svc-base') {
+    const ep = $('#svc-endpoint');
+    if (ep) ep.textContent = endpointPreview(e.target.value);
+  } else if (e.target.id === 'svc-model-filter' && S.svcForm) {
+    S.svcForm.filter = e.target.value;
+    renderModelPicker();
+    const el = $('#svc-model-filter');
+    if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (err) { /* ignore */ } }
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const cb = e.target;
+  if (!cb || !cb.matches || !cb.matches('[data-model-toggle]')) return;
+  const f = S.svcForm;
+  if (!f) return;
+  const id = cb.dataset.modelToggle;
+  f.models = f.models || [];
+  if (cb.checked) {
+    if (!f.models.includes(id)) f.models.push(id);
+    if (!f.model) f.model = id;
+  } else {
+    f.models = f.models.filter((x) => x !== id);
+    if (f.model === id) f.model = f.models[0] || '';
+  }
+  renderModelPicker();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target && e.target.id === 'svc-manual-input') {
+    e.preventDefault();
+    manualAddModel();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (R.popup) { hidePopup(); return; }
+    const mask = $('#modal-mask');
+    if (mask) { $('#modal-root').innerHTML = ''; return; }
+    if (V.review) closeReview();
+    return;
+  }
+  const tag = (e.target && e.target.tagName) || '';
+  if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+  if (S.view !== 'reader' || !R.meta) return;
+  if (e.key === 'ArrowLeft' && R.idx > 0) { location.hash = `#/book/${R.bookId}/${R.idx - 1}`; }
+  else if (e.key === 'ArrowRight' && R.idx < R.meta.chapters.length - 1) { location.hash = `#/book/${R.bookId}/${R.idx + 1}`; }
+});
+
+// ---------------- 路由与启动 ----------------
+async function route() {
+  hidePopup();
+  hideChip();
+  $('#modal-root').innerHTML = '';
+  V.review = null;
+  S.svcForm = null;
+  const h = location.hash.replace(/^#\/?/, '');
+  if (!h.startsWith('book/') && S.view === 'reader') {
+    stopReadingClock(true);   // 离开阅读器：把这次阅读时长记下来
+    stopOnlinePoll();
+  }
+  if (h.startsWith('book/')) {
+    const parts = h.split('/');
+    await showReader(parts[1], parts[2] !== undefined ? parseInt(parts[2], 10) : 0);
+  } else if (h === 'library') {
+    await showLibrary();
+  } else if (h === 'vocab') {
+    await showVocab();
+  } else if (h === 'stats' || h === 'vocab/stats') {
+    await showHome('stats');   // 兼容旧地址
+  } else if (h === 'home/stats') {
+    await showHome('stats');
+  } else if (h === 'home/overview' || h === 'home') {
+    await showHome('overview');
+  } else if (h === 'settings' || h === 'settings/') {
+    await showSettings('ai');
+  } else if (h.startsWith('settings/')) {
+    await showSettings(h.split('/')[1]);
+  } else {
+    await showHome('overview');
+  }
+}
+
+(async function init() {
+  if (window.novelDesktop) document.body.classList.add('desktop');
+  applyReaderVars();
+  initTheme();
+  const tb = $('#theme-btn');
+  if (tb) tb.onclick = () => { S.prefs.theme = S.prefs.theme === 'dark' ? 'light' : 'dark'; savePrefs(); initTheme(); };
+  window.addEventListener('hashchange', route);
+  try {
+    await refreshState();
+  } catch (e) {
+    $('#app').innerHTML = '<main class="page"><div class="page-inner"><div class="empty">连不上本地服务，请重新打开「小说精读器」。</div></div></main>';
+    return;
+  }
+  if (S.state.active_job && S.state.active_job.status === 'running') {
+    S.trackingBookId = S.state.active_job.book_id;
+    showJobChip(S.state.active_job);
+    startPolling();
+  }
+  await route();
+})();

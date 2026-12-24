@@ -1,0 +1,14 @@
+{
+  "name": "novelreader",
+  "productName": "NovelReader",
+  "version": "1.0.0",
+  "description": "小说精读器 · 看小说学英语",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
+}

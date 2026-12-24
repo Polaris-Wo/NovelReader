@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小说精读器 · 看小说学英语</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="titlebar">
+  <div class="tb-brand">
+    <span class="logo">译</span>
+    <span class="tb-name">小说精读器</span>
+  </div>
+  <span class="tb-sep"></span>
+  <span class="tb-title" id="tb-title">首页</span>
+  <div class="tb-right">
+    <span class="job-chip" id="job-chip" hidden><span class="spinner tiny"></span><span id="job-chip-text">翻译中…</span></span>
+  </div>
+</header>
+
+<div class="app-body">
+  <nav class="rail" id="rail">
+    <a href="#/" data-nav="home" class="rail-item" title="首页">
+      <span class="ri-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.2L12 4.5l8 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-5.3H9.7v5.3H5.5A1.5 1.5 0 0 1 4 19z"/></svg></span>
+      <span class="ri-label">首页</span>
+    </a>
+    <a href="#/library" data-nav="library" class="rail-item" title="书库">
+      <span class="ri-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.6C10.4 5 8.2 4.2 4.3 4.5v13c3.9-.3 6.1.5 7.7 2.1 1.6-1.6 3.8-2.4 7.7-2.1v-13c-3.9-.3-6.1.5-7.7 2.1z"/><path d="M12 6.6v13"/></svg></span>
+      <span class="ri-label">书库</span>
+    </a>
+    <a href="#/vocab" data-nav="vocab" class="rail-item" title="生词本">
+      <span class="ri-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 4.5h10.8a1 1 0 0 1 1 1V20l-6.4-4-6.4 4V5.5a1 1 0 0 1 1-1z"/></svg></span>
+      <span class="ri-label">生词本</span>
+      <span class="pill" id="vocab-badge">0</span>
+    </a>
+    <a href="#/settings" data-nav="settings" class="rail-item" title="设置">
+      <span class="ri-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.2h9.2M17.8 7.2H20M4 16.8h2.2M10.8 16.8H20"/><circle cx="15.5" cy="7.2" r="2.3"/><circle cx="8.5" cy="16.8" r="2.3"/></svg></span>
+      <span class="ri-label">设置</span>
+    </a>
+    <div class="rail-spacer"></div>
+    <button class="rail-item" id="theme-btn" title="切换日间 / 夜间">
+      <span class="ri-icon" id="theme-icon"></span>
+      <span class="ri-label" id="theme-label">夜间</span>
+    </button>
+  </nav>
+
+  <div id="app"></div>
+</div>
+
+<div id="word-pop" class="popup" hidden></div>
+<div id="sel-chip" class="sel-chip" hidden></div>
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<div id="loading" hidden>
+  <div class="loading-box"><div class="spinner"></div><span id="loading-text">正在处理…</span></div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
