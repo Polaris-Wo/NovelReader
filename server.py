@@ -19,6 +19,7 @@ import webbrowser
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.parse
 from urllib.parse import urlparse
 
 import ai
@@ -26,7 +27,7 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.2.3"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.2.4"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 
@@ -861,18 +862,14 @@ class Handler(BaseHTTPRequestHandler):
             def _ver_tuple(v):
                 return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:4]) or (0,)
 
-            try:
-                req = urllib.request.Request(RELEASES_API, headers={
-                    "User-Agent": "NovelReader/" + cur,
-                    "Accept": "application/vnd.github+json",
-                })
-                with urllib.request.urlopen(req, timeout=15) as resp:
+            def _from_api():
+                req = urllib.request.Request(RELEASES_API, headers={"User-Agent": "NovelReader/" + cur, "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
                     data = json.loads(resp.read().decode("utf-8", "replace"))
                 tag = str(data.get("tag_name") or "").strip()
                 latest = tag.lstrip("vV")
                 if not latest:
                     raise ValueError("发布信息里没有版本号")
-                has_update = _ver_tuple(latest) > _ver_tuple(cur)
                 asset = None
                 for a in data.get("assets") or []:
                     if not isinstance(a, dict) or not a.get("name"):
@@ -880,19 +877,53 @@ class Handler(BaseHTTPRequestHandler):
                     cand = {"name": str(a.get("name")), "url": str(a.get("browser_download_url") or ""), "size": int(a.get("size") or 0)}
                     if asset is None or (cand["name"].startswith("NovelReader-Setup") and not asset["name"].startswith("NovelReader-Setup")):
                         asset = cand
-                return self.json_out({
-                    "ok": True, "current": cur, "latest": latest, "has_update": has_update,
-                    "name": data.get("name") or tag, "html_url": data.get("html_url") or RELEASES_PAGE,
-                    "releases_url": RELEASES_PAGE, "notes": str(data.get("body") or "")[:4000],
-                    "published_at": data.get("published_at") or "", "asset": asset,
-                })
+                return {"latest": latest, "tag": tag or ("v" + latest), "name": data.get("name") or tag,
+                        "html_url": data.get("html_url") or (RELEASES_PAGE + "/tag/" + urllib.parse.quote(tag)),
+                        "notes": str(data.get("body") or "")[:4000], "published_at": data.get("published_at") or "", "asset": asset}
+
+            def _from_web():
+                # GitHub API 对匿名请求有每小时 60 次的限流（共用出口 IP 容易 403）；
+                # 改用 releases/latest 的网页跳转取版本号，不受 API 限流影响
+                req = urllib.request.Request(RELEASES_PAGE + "/latest", headers={"User-Agent": "NovelReader/" + cur, "Accept": "text/html"})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    final = resp.geturl()
+                    resp.read(2048)
+                m = re.search(r"/releases/tag/([^/?#]+)", final or "")
+                if not m:
+                    raise ValueError("没有从发布页拿到版本号")
+                tag = urllib.parse.unquote(m.group(1)).strip()
+                latest = tag.lstrip("vV")
+                if not latest:
+                    raise ValueError("发布信息里没有版本号")
+                return {"latest": latest, "tag": tag, "name": tag,
+                        "html_url": RELEASES_PAGE + "/tag/" + urllib.parse.quote(tag), "notes": "", "published_at": "", "asset": None}
+
+            err1 = None
+            info = None
+            try:
+                info = _from_api()
             except urllib.error.HTTPError as e:
-                extra = "（仓库还没有发布版本）" if e.code == 404 else ""
-                return self.json_out({"ok": False, "current": cur, "releases_url": RELEASES_PAGE,
-                                      "error": f"GitHub 返回 HTTP {e.code}{extra}"})
+                err1 = f"GitHub 返回 HTTP {e.code}" + ("（仓库还没有发布版本）" if e.code == 404 else "")
             except Exception as e:  # noqa: BLE001
-                return self.json_out({"ok": False, "current": cur, "releases_url": RELEASES_PAGE,
-                                      "error": str(e) or "连不上 GitHub"})
+                err1 = str(e) or "连不上 GitHub"
+            if info is None and not (err1 and "404" in err1):
+                try:
+                    info = _from_web()
+                except Exception:  # noqa: BLE001
+                    info = None
+            if info is None:
+                return self.json_out({"ok": False, "current": cur, "releases_url": RELEASES_PAGE, "error": err1 or "连不上 GitHub"})
+            latest = info["latest"]
+            if not info.get("asset"):
+                setup_name = f"NovelReader-Setup-{latest}.exe"
+                info["asset"] = {"name": setup_name, "size": 0,
+                                 "url": f"{RELEASES_PAGE}/download/{urllib.parse.quote(info['tag'])}/{setup_name}"}
+            has_update = _ver_tuple(latest) > _ver_tuple(cur)
+            return self.json_out({
+                "ok": True, "current": cur, "latest": latest, "has_update": has_update,
+                "name": info["name"], "html_url": info["html_url"], "releases_url": RELEASES_PAGE,
+                "notes": info["notes"], "published_at": info["published_at"], "asset": info["asset"],
+            })
 
         if path == "/api/vocab":
             with LOCK:

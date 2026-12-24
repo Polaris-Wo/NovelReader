@@ -63,7 +63,7 @@
 
 推荐使用标准安装程序（带向导、桌面快捷方式、卸载项）：
 
-1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.3.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
+1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.4.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
 2. 向导里选「上级文件夹」（默认 `D:\Software\Tools`，可点浏览修改）——安装程序会在里面创建 `NovelReader` 文件夹：
 
 ```
@@ -76,7 +76,7 @@ D:\Software\Tools\
 - 自动创建桌面快捷方式「小说精读器」；在 Windows「设置 → 应用」里可以卸载（卸载只删 `app`，**保留 `data`**）
 - 安装时会把 `%APPDATA%\NovelReader\data` 里已有的书库、生词本、统计、设置复制到新的 `data`（旧位置保留作备份）
 - **更新 / 重装**：再运行一次安装程序即可——会自动识别上次的安装位置并默认沿用，只替换 `app`，`data` 里的书和生词不动；程序正在运行时会提示先关闭
-- 静默安装（脚本用）：`NovelReader-Setup-1.2.3.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
+- 静默安装（脚本用）：`NovelReader-Setup-1.2.4.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
 
 **免安装方式**：克隆本仓库后运行根目录的 `启动.bat`（优先启动 `dist\NovelReader-win32-x64\NovelReader.exe`，否则用开发版 Electron）。这种方式数据在 `%APPDATA%\NovelReader\data`。
 
