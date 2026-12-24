@@ -881,6 +881,24 @@ class Handler(BaseHTTPRequestHandler):
                         "html_url": data.get("html_url") or (RELEASES_PAGE + "/tag/" + urllib.parse.quote(tag)),
                         "notes": str(data.get("body") or "")[:4000], "published_at": data.get("published_at") or "", "asset": asset}
 
+            def _from_atom():
+                # 备用方案二：GitHub API 匿名限流（403）时改用 releases.atom 订阅源，
+                # 按发布时间倒序，取第一条即最新版本（比 releases/latest 跳转的缓存更及时稳定）
+                req = urllib.request.Request(RELEASES_PAGE + ".atom", headers={"User-Agent": "NovelReader/" + cur, "Accept": "application/atom+xml"})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    t = resp.read().decode("utf-8", "replace")
+                m = re.search(r"<entry>.*?<link[^>]*href=\"([^\"]+)\"", t, re.S)
+                tag = ""
+                if m:
+                    tag = urllib.parse.unquote(m.group(1).rstrip("/").rsplit("/", 1)[-1]).strip()
+                if not tag:
+                    raise ValueError("没有从订阅源拿到版本号")
+                latest = tag.lstrip("vV")
+                if not latest:
+                    raise ValueError("发布信息里没有版本号")
+                return {"latest": latest, "tag": tag, "name": tag,
+                        "html_url": RELEASES_PAGE + "/tag/" + urllib.parse.quote(tag), "notes": "", "published_at": "", "asset": None}
+
             def _from_web():
                 # GitHub API 对匿名请求有每小时 60 次的限流（共用出口 IP 容易 403）；
                 # 改用 releases/latest 的网页跳转取版本号，不受 API 限流影响
@@ -907,10 +925,12 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 err1 = str(e) or "连不上 GitHub"
             if info is None and not (err1 and "404" in err1):
-                try:
-                    info = _from_web()
-                except Exception:  # noqa: BLE001
-                    info = None
+                for fn in (_from_atom, _from_web):
+                    try:
+                        info = fn()
+                        break
+                    except Exception:  # noqa: BLE001
+                        info = None
             if info is None:
                 return self.json_out({"ok": False, "current": cur, "releases_url": RELEASES_PAGE, "error": err1 or "连不上 GitHub"})
             latest = info["latest"]
