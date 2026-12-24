@@ -191,7 +191,8 @@ function setTitlebar(text) {
 }
 
 function updateNav() {
-  const active = S.view === 'vocab' ? 'vocab' : S.view === 'settings' ? 'settings' : S.view === 'library' ? 'library' : S.view === 'home' ? 'home' : 'home';
+  // 阅读器属于「书库」这一支：左上角保持高亮书库，而不是首页
+  const active = S.view === 'vocab' ? 'vocab' : S.view === 'settings' ? 'settings' : S.view === 'home' ? 'home' : 'library';
   $$('#rail [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === active));
 }
 
@@ -271,46 +272,37 @@ function renderLibrary() {
   if (!st) { $('#app').innerHTML = '<main class="page"><div class="page-inner"><div class="empty">加载失败，请刷新页面重试。</div></div></main>'; return; }
   const hasSvc = ((st.config && st.config.services) || []).length > 0;
   $('#app').innerHTML = `
-  <main class="page"><div class="page-inner">
+  <main class="page" id="library-page"><div class="page-inner">
     ${hasSvc ? '' : `<div class="banner"><span>还没有配置模型服务，翻译功能需要先在「设置 → 模型服务」里添加一个（阅读原文和查词不受影响）。</span><a class="btn small primary" href="#/settings/ai">去设置</a></div>`}
     <div class="lib-head">
       <div>
         <h1>书库</h1>
         <div class="lib-sub">导入中文小说，按考纲难度翻成英文，边读故事边学英语</div>
       </div>
-      <div class="lib-stats" id="lib-stats"></div>
+      <div class="lib-head-right">
+        <div class="lib-stats" id="lib-stats"></div>
+        <button class="btn primary" id="btn-add-book" data-act="add-book">${ic('plus')} 添加书籍</button>
+      </div>
     </div>
     <div class="search-bar">
       <span class="sb-ic">${ic('search')}</span>
       <input id="lib-search" type="text" placeholder="搜索书库：书名、章节标题、中文原文、英文译文…（空格分隔多个词表示同时出现）" autocomplete="off" spellcheck="false">
       <button class="icon-btn" id="lib-search-clear" hidden title="清空搜索">${ic('x')}</button>
     </div>
-    <div class="import-zone" id="drop-zone">
-      <div class="iz-icon">${ic('upload')}</div>
-      <div class="iz-text">
-        <div class="iz-title">导入书籍</div>
-        <div class="iz-sub">把 .txt / .md / .epub 拖到这里，或点右侧按钮；也可以直接粘贴一章正文。多个 .md 章节文件可一次全选，合并成一本书</div>
-      </div>
-      <div class="iz-actions">
-        <button class="btn primary" id="btn-pick-files">${ic('plus')} 选择文件</button>
-        <button class="btn" id="btn-pick-folder">${ic('folder')} 章节文件夹</button>
-        <button class="btn" id="btn-paste">${ic('paste')} 粘贴文本</button>
-        <button class="btn" id="btn-url">${ic('globe')} 网页链接</button>
-      </div>
-      <input type="file" id="file-input" multiple accept=".txt,.md,.markdown,.epub" hidden>
-      <input type="file" id="folder-input" webkitdirectory hidden>
+    <div class="shelf-head" id="shelf-head">
+      <h2>我的书架</h2><span class="muted" id="books-count"></span>
+      <span class="shelf-tip">${ic('upload')} 也可以把 .txt / .md / .epub 文件直接拖到本页导入</span>
     </div>
-    <div class="shelf-head" id="shelf-head"><h2>我的书架</h2><span class="muted" id="books-count"></span></div>
     <div class="book-grid" id="book-grid"></div>
     <div id="search-area" hidden></div>
+    <input type="file" id="file-input" multiple accept=".txt,.md,.markdown,.epub" hidden>
+    <input type="file" id="folder-input" webkitdirectory hidden>
   </div></main>`;
   renderBooksGrid();
   const fi = $('#file-input');
   const di = $('#folder-input');
-  $('#btn-pick-files').onclick = () => fi.click();
-  $('#btn-pick-folder').onclick = () => di.click();
-  $('#btn-paste').onclick = openPasteModal;
-  $('#btn-url').onclick = openUrlModal;
+  fi.onchange = () => { if (fi.files.length) importFiles(fi.files); fi.value = ''; };
+  di.onchange = () => { if (di.files.length) importFiles(di.files); di.value = ''; };
   const ls = $('#lib-search');
   let searchTimer = null;
   ls.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runLibrarySearch(ls.value), 260); });
@@ -319,12 +311,42 @@ function renderLibrary() {
     else if (e.key === 'Escape') { ls.value = ''; runLibrarySearch(''); }
   });
   $('#lib-search-clear').onclick = () => { ls.value = ''; ls.focus(); runLibrarySearch(''); };
-  fi.onchange = () => { if (fi.files.length) importFiles(fi.files); fi.value = ''; };
-  di.onchange = () => { if (di.files.length) importFiles(di.files); di.value = ''; };
-  const dz = $('#drop-zone');
-  ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('dragover'); }));
-  ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('dragover'); }));
-  dz.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files.length) importFiles(e.dataTransfer.files); });
+  // 整个书库页面都可以接收拖进来的文件
+  const lp = $('#library-page');
+  let dragDepth = 0;
+  lp.addEventListener('dragenter', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); dragDepth++; lp.classList.add('drop-active'); } });
+  lp.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); } });
+  lp.addEventListener('dragleave', (e) => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) lp.classList.remove('drop-active'); });
+  lp.addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; lp.classList.remove('drop-active'); if (e.dataTransfer && e.dataTransfer.files.length) importFiles(e.dataTransfer.files); });
+}
+
+const ADD_METHODS = [
+  { key: 'files', icon: 'folder', title: '选择文件', desc: '.txt / .md / .epub，可多选；多个 .md 章节文件可以一次全选，合并成一本书' },
+  { key: 'folder', icon: 'layers', title: '选择章节文件夹', desc: '整个文件夹里的 .md / .txt 按章号排序，合并成一本书' },
+  { key: 'paste', icon: 'paste', title: '粘贴文本', desc: '直接粘贴一章或多章正文，含「第X章 …」标题会自动分章' },
+  { key: 'url', icon: 'globe', title: '网页链接', desc: '贴入文章页 / 小说章节页的网址，提取网页正文作为一章' },
+];
+
+function openAddMenu() {
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>添加书籍</h3><button class="icon-btn" id="am-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="add-menu">
+          ${ADD_METHODS.map((m) => `<button class="add-option" data-add="${m.key}">
+            <span class="ao-icon">${ic(m.icon)}</span>
+            <span class="ao-text"><b>${m.title}</b><i>${m.desc}</i></span>
+            <span class="ao-arrow">${ic('chevR')}</span>
+          </button>`).join('')}
+        </div>
+        <p class="hint" style="margin:2px 2px 0">提示：文件也可以直接拖到书库页面里导入。</p>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#am-close').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
 }
 
 function renderBooksGrid() {
@@ -341,7 +363,7 @@ function renderBooksGrid() {
       <span class="stat-chip">生词 <b>${(S.vocabWords || []).length}</b> 个</span>`;
   }
   if (!books.length) {
-    grid.innerHTML = `<div class="empty">书架还是空的<br>导入一本小说（.txt / .md / .epub）开始吧</div>`;
+    grid.innerHTML = `<div class="empty empty-shelf">书架还是空的<br><span class="muted">点右上角「＋ 添加书籍」导入本地文件 / 粘贴文本 / 网页链接；也可以到首页搜索公版书库</span><br><button class="btn primary" data-act="add-book" style="margin-top:14px">${ic('plus')} 添加第一本书</button></div>`;
     return;
   }
   const activeJob = S.state.active_job;
@@ -359,6 +381,7 @@ function renderBooksGrid() {
         <div class="progress-line"><div class="bar"><i style="width:${pct}%"></i></div><span>${statusText}</span></div>
         <div class="book-actions">
           <button class="btn primary small" data-act="read">${b.last_read_at ? '继续阅读' : '开始阅读'}</button>
+          <button class="btn small" data-act="append" title="连载中的书：把新写的章节粘贴/导入进来，追加到这本书末尾">追加章节</button>
           <button class="btn small" data-act="manage">翻译设置</button>
           <button class="btn ghost small danger" data-act="delete">删除</button>
         </div>
@@ -394,6 +417,78 @@ async function importFiles(fileList) {
     hideLoading();
     toast(e.message || '导入失败', 'error');
   }
+}
+
+function openAppendModal(bookId) {
+  const b = ((S.state && S.state.books) || []).find((x) => x.id === bookId);
+  if (!b) return;
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h3>追加章节 · 《${esc(b.title)}》</h3><button class="icon-btn" id="a-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <p class="hint" style="margin-top:0">当前共 <b>${b.chapter_count}</b> 章。追连载时，把新写的章节粘贴到下面，或选择文件（.txt / .md / .epub，可多选）：会自动按「第X章」分章、<b>跳过书里已有的章节</b>，只把新章节追加到末尾；已经翻好的章节和阅读进度都不受影响。</p>
+        <label class="field"><span>粘贴新章节 <span class="sub" id="a-count">0 字</span></span>
+          <textarea id="a-text" class="paste-area" style="min-height:170px" placeholder="把最新章节的正文粘贴到这里（可以一次贴好几章，含「第X章 …」标题会自动分章）"></textarea>
+        </label>
+        <div class="row">
+          <button class="btn" id="a-pick">${ic('folder')} 或者选择文件（.txt / .md / .epub）</button>
+          <span class="hint" id="a-files" style="margin:0"></span>
+          <input type="file" id="a-file-input" multiple accept=".txt,.md,.markdown,.epub" hidden>
+        </div>
+        <div class="row"><span id="a-status" class="status-text"></span></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="a-cancel">取消</button>
+        <button class="btn primary" id="a-submit">${ic('plus')} 追加到书里</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#a-close').onclick = close;
+  $('#a-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  const ta = $('#a-text');
+  ta.addEventListener('input', () => { $('#a-count').textContent = `${ta.value.replace(/\s/g, '').length} 字`; });
+  let pickedFiles = [];
+  const fi = $('#a-file-input');
+  $('#a-pick').onclick = () => fi.click();
+  fi.onchange = () => {
+    pickedFiles = Array.from(fi.files || []);
+    $('#a-files').textContent = pickedFiles.length ? `已选 ${pickedFiles.length} 个文件：${pickedFiles.map((f) => f.name).join('、').slice(0, 56)}` : '';
+    fi.value = '';
+  };
+  $('#a-submit').onclick = async () => {
+    const status = $('#a-status');
+    const text = ta.value.trim();
+    if (!text && !pickedFiles.length) { status.textContent = '请粘贴新章节内容，或选择文件'; status.className = 'status-text err'; return; }
+    $('#a-submit').disabled = true;
+    status.textContent = '正在解析并追加…';
+    status.className = 'status-text';
+    try {
+      const payload = {};
+      if (text) payload.text = text;
+      if (pickedFiles.length) {
+        const files = [];
+        for (const f of pickedFiles) files.push({ name: f.name, path: f.webkitRelativePath || '', data_b64: abToB64(await f.arrayBuffer()) });
+        payload.files = files;
+      }
+      const res = await api(`/api/book/${bookId}/append`, payload);
+      close();
+      await refreshState();
+      if (S.view === 'library') renderBooksGrid(); else if (S.view === 'home') renderHome();
+      if (res.added > 0) {
+        toast(`已追加 ${res.added} 章${res.skipped ? `（跳过 ${res.skipped} 章书里已有）` : ''}，现在共 ${res.book.chapter_count} 章`, 'success');
+      } else {
+        toast(`没有新章节：这 ${res.skipped} 章都是书里已有的内容`, '');
+      }
+    } catch (e) {
+      status.textContent = '✗ ' + e.message;
+      status.className = 'status-text err';
+      $('#a-submit').disabled = false;
+    }
+  };
+  ta.focus();
 }
 
 function openManageModal(bookId) {
@@ -493,7 +588,7 @@ async function runLibrarySearch(raw) {
   if (!area) return;
   if (clr) clr.hidden = !q;
   const searching = !!q;
-  dz.hidden = searching;
+  if (dz) dz.hidden = searching;
   sh.hidden = searching;
   grid.hidden = searching;
   if (!searching) {
@@ -782,7 +877,7 @@ function renderReaderShell() {
       <div class="reader-toolbar" id="reader-toolbar">
         <div class="tb-left">
           <button class="icon-btn" id="btn-toc" title="显示 / 隐藏目录">${ic('list')}</button>
-          <a class="btn ghost small" href="#/">${ic('chevL')} 书库</a>
+          <a class="btn ghost small" href="#/library" id="reader-back">${ic('chevL')} 书库</a>
           <span class="tb-book" id="tb-book"></span>
         </div>
         <div class="tb-center">
@@ -870,6 +965,27 @@ function syncReaderPop() {
   $$('#rp-font [data-set-font]').forEach((b) => b.classList.toggle('on', b.dataset.setFont === (S.prefs.fontFamily === 'sans' ? 'sans' : 'serif')));
   $$('#rp-width [data-set-width]').forEach((b) => b.classList.toggle('on', b.dataset.setWidth === (S.prefs.pageWidth || 'normal')));
 }
+
+function toggleFullscreen(exit) {
+  const wantExit = exit === true;
+  if (window.novelDesktop && window.novelDesktop.toggleFullscreen) {
+    S.isFullscreen = wantExit ? false : !S.isFullscreen;
+    window.novelDesktop.toggleFullscreen();
+  } else if (document.fullscreenElement) {
+    S.isFullscreen = false;
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  } else if (!wantExit && document.documentElement.requestFullscreen) {
+    S.isFullscreen = true;
+    document.documentElement.requestFullscreen().catch(() => { S.isFullscreen = false; document.body.classList.toggle('fs', false); });
+  } else {
+    S.isFullscreen = false;
+  }
+  document.body.classList.toggle('fs', !!S.isFullscreen || !!document.fullscreenElement);
+}
+document.addEventListener('fullscreenchange', () => {
+  if (!window.novelDesktop) S.isFullscreen = !!document.fullscreenElement;
+  document.body.classList.toggle('fs', !!document.fullscreenElement || !!S.isFullscreen);
+});
 
 function updateReadProgress() {
   const sc = $('#reader-scroll');
@@ -2409,7 +2525,7 @@ function aboutTabHtml(st) {
   return `<section class="card">
     <h2>关于 小说精读器</h2>
     <dl class="kv">
-      <dt>版本</dt><dd>v1.2.1</dd>
+      <dt>版本</dt><dd>v1.2.2</dd>
       <dt>运行方式</dt><dd>${runtime}</dd>
       <dt>本地词典</dt><dd>ECDICT · ${st.dict_count} 词条（含中文释义、英文释义、音标、考纲标签、词频、词形变化；MIT 协议）
         <a class="link" href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noopener">github.com/skywind3000/ECDICT ${ic('external')}</a></dd>
@@ -2472,6 +2588,18 @@ document.addEventListener('click', async (e) => {
     S.onlineSource = srcBtn.dataset.osrc;
     $$('.src-chip').forEach((el) => el.classList.toggle('on', el.dataset.osrc === S.onlineSource));
     if (S.onlineQuery) runOnlineSearch();
+    return;
+  }
+
+  // 「添加书籍」菜单里的四种方式
+  const addOpt = t.closest('.add-option[data-add]');
+  if (addOpt) {
+    const k = addOpt.dataset.add;
+    $('#modal-root').innerHTML = '';
+    if (k === 'files') { const fi = $('#file-input'); if (fi) fi.click(); }
+    else if (k === 'folder') { const di = $('#folder-input'); if (di) di.click(); }
+    else if (k === 'paste') openPasteModal();
+    else if (k === 'url') openUrlModal();
     return;
   }
 
@@ -2568,7 +2696,7 @@ document.addEventListener('click', async (e) => {
   const act = actEl.dataset.act;
 
   // --- 书库 ---
-  if (act === 'read' || act === 'manage' || act === 'delete') {
+  if (act === 'read' || act === 'manage' || act === 'delete' || act === 'append') {
     const card = actEl.closest('.book-card');
     if (!card) return;
     const id = card.dataset.id;
@@ -2576,6 +2704,7 @@ document.addEventListener('click', async (e) => {
     if (!b) return;
     if (act === 'read') { location.hash = `#/book/${id}/${b.last_chapter || 0}`; }
     else if (act === 'manage') { openManageModal(id); }
+    else if (act === 'append') { openAppendModal(id); }
     else if (act === 'delete') {
       if (!confirm(`确定删除《${b.title}》吗？\n已翻译的译文、生词本里的关联记录不会跟着删，但这本书的进度和译文会被永久删除，无法恢复。`)) return;
       try {
@@ -2612,6 +2741,7 @@ document.addEventListener('click', async (e) => {
     }
     else if (act === 'storage-change') changeStorage();
     else if (act === 'storage-open') openStorageFolder();
+    else if (act === 'add-book') openAddMenu();
     else if (act === 'online-add') addOnlineBook(actEl);
     else if (act === 'stats-expand') { S.statsExpand = !S.statsExpand; renderHome(); }
     else if (act === 'focus-online-search') { const el = $('#online-search'); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => el.focus(), 250); } }
@@ -2648,17 +2778,9 @@ document.addEventListener('click', async (e) => {
     case 'tts-chapter':
       ttsChapter();
       break;
-    case 'toggle-fullscreen': {
-      if (window.novelDesktop && window.novelDesktop.toggleFullscreen) {
-        S.isFullscreen = !S.isFullscreen;
-        window.novelDesktop.toggleFullscreen();
-      } else if (document.fullscreenElement) {
-        document.exitFullscreen();
-      } else if (document.documentElement.requestFullscreen) {
-        document.documentElement.requestFullscreen().catch(() => {});
-      }
+    case 'toggle-fullscreen':
+      toggleFullscreen();
       break;
-    }
     case 'set-font-family': {
       S.prefs.fontFamily = actEl.dataset.value === 'sans' ? 'sans' : 'serif';
       savePrefs();
@@ -2775,11 +2897,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F11') {
     e.preventDefault();
-    if (window.novelDesktop && window.novelDesktop.toggleFullscreen) {
-      S.isFullscreen = !S.isFullscreen;
-      window.novelDesktop.toggleFullscreen();
-    } else if (document.fullscreenElement) document.exitFullscreen();
-    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+    toggleFullscreen();
     return;
   }
   if (e.key === 'Escape') {
@@ -2789,10 +2907,7 @@ document.addEventListener('keydown', (e) => {
     if (V.review) { closeReview(); return; }
     const rpop = $('#reader-pop');
     if (rpop && !rpop.hidden) { rpop.hidden = true; const b = $('#btn-aa'); if (b) b.classList.remove('active'); return; }
-    if (S.isFullscreen && window.novelDesktop && window.novelDesktop.toggleFullscreen) {
-      S.isFullscreen = false;
-      window.novelDesktop.toggleFullscreen();
-    }
+    if (S.isFullscreen || document.fullscreenElement) toggleFullscreen(true);
     return;
   }
   const tag = (e.target && e.target.tagName) || '';
@@ -2814,6 +2929,7 @@ async function route() {
     stopReadingClock(true);   // 离开阅读器：把这次阅读时长记下来
     stopOnlinePoll();
     ttsStop();
+    if (S.isFullscreen || document.fullscreenElement) toggleFullscreen(true);   // 离开阅读器自动退出全屏，避免界面缺少导航
   }
   if (h.startsWith('book/')) {
     const parts = h.split('/');

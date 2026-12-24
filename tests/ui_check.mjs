@@ -120,7 +120,7 @@ async function main() {
     await shot('00-home-empty.png');
     await ev(`location.hash = '#/library'`);
     await waitFor(`document.querySelector('.book-grid') && document.body.innerText.includes('我的书架')`, 15000, 'library');
-    check('书库页渲染（空状态 + 未配置提示）', await ev(`!!document.querySelector('.banner') && !!document.querySelector('.import-zone')`));
+    check('书库页渲染（空状态 + 未配置提示 +「＋ 添加书籍」入口）', await ev(`!!document.querySelector('.banner') && !!document.querySelector('#btn-add-book') && !!document.querySelector('#book-grid .empty-shelf') && !document.querySelector('.import-zone')`));
     await shot('01-library-empty.png');
 
     // 4) 设置页（模型服务）：添加服务 → 测试连接 → 保存 → 再添加一个 → 删除
@@ -221,6 +221,15 @@ async function main() {
     check('书库显示书籍卡片与考纲标签', await ev(`document.querySelector('.book-card .book-title').textContent.length > 0 && document.querySelector('.book-card .tag').textContent.includes('四级')`));
     await shot('03-library.png');
 
+    // 3.5) 追更：给连载中的书追加章节（粘贴文本，自动跳过已有章节）
+    await ev(`document.querySelector('.book-card [data-act="append"]').click()`);
+    await waitFor(`!!document.querySelector('#a-text')`, 5000, 'append modal');
+    await setVal('#a-text', '第一章 穿越\n重复的第一章内容。\n\n第六章 追更新章\n这是追更追加的新章节正文。\n');
+    await shot('03b-append-modal.png');
+    await ev(`document.querySelector('#a-submit').click()`);
+    await waitFor(`!document.querySelector('#a-text') && document.querySelector('.book-card .book-meta').innerText.includes('6 章')`, 8000, 'appended');
+    check('追更：粘贴新章节 → 跳过已有章节，只追加新章（5 → 6 章）', await ev(`document.querySelector('.book-card .book-meta').innerText.includes('6 章') && !!document.querySelector('.book-card [data-act="append"]')`));
+
     // 7) 翻译设置弹窗（术语表）
     await ev(`document.querySelector('.book-card [data-act="manage"]').click()`);
     await waitFor(`!!document.querySelector('#m-glossary')`, 5000, 'manage modal');
@@ -236,6 +245,9 @@ async function main() {
     await waitFor(`!!document.querySelector('#chapter .untranslated-card')`, 8000, 'reader untranslated');
     check('阅读器骨架 + 目录 + 未翻译面板', await ev(`document.querySelectorAll('.toc-item').length === ${ch0 !== null ? 'document.querySelectorAll(".toc-item").length' : 0} && document.querySelectorAll('.toc-item').length >= 3 && !!document.querySelector('.reader-toolbar')`));
     await shot('05-reader-untranslated.png');
+    check('阅读器：左侧导航高亮「书库」而非「首页」，「← 书库」链接指向 #/library', await ev(`document.querySelector('#rail [data-nav="library"]').classList.contains('active') && !document.querySelector('#rail [data-nav="home"]').classList.contains('active') && document.querySelector('#reader-back').getAttribute('href') === '#/library'`));
+    const fsCss = await ev(`(() => { document.body.classList.add('fs'); const a = getComputedStyle(document.querySelector('.titlebar')).display; const b = getComputedStyle(document.querySelector('#rail')).display; const c = getComputedStyle(document.querySelector('#reader-back')).display; document.body.classList.remove('fs'); return { a, b, c }; })()`);
+    check('全屏（body.fs）时顶部标题栏和左侧导航栏隐藏，阅读工具仍在', fsCss.a === 'none' && fsCss.b === 'none' && fsCss.c !== 'none', JSON.stringify(fsCss));
 
     // 9) 翻译本章
     await ev(`document.querySelector('[data-act="tr-chapter"]').click()`);
@@ -416,13 +428,20 @@ async function main() {
     await ev(`document.querySelector('.cont-card').click()`);
     await waitFor(`!!document.querySelector('#mode-seg') && location.hash.startsWith('#/book/')`, 8000, 'continue reading');
     check('点「继续阅读」卡片直接进入上次读到的章节', await ev(`document.querySelector('.toc-item.active') !== null`));
+    check('从首页进书后左侧导航高亮的是「书库」', await ev(`document.querySelector('#rail [data-nav="library"]').classList.contains('active') && !document.querySelector('#rail [data-nav="home"]').classList.contains('active')`));
+    await ev(`document.querySelector('#reader-back').click()`);
+    await waitFor(`location.hash === '#/library' && !!document.querySelector('#lib-search')`, 8000, 'back link -> library');
+    check('阅读器里点「← 书库」回到书库页（不再跳到首页）', await ev(`document.querySelector('#rail [data-nav="library"]').classList.contains('active')`));
     await ev(`location.hash = '#/'`);
     await waitFor(`!!document.querySelector('.home-head')`, 8000, 'home again');
 
     // 14.5) 书库：粘贴文本导入
     await ev(`location.hash = '#/library'`);
-    await waitFor(`!!document.querySelector('#btn-paste')`, 8000, 'library for paste');
-    await ev(`document.querySelector('#btn-paste').click()`);
+    await waitFor(`!!document.querySelector('#btn-add-book')`, 8000, 'library for paste');
+    await ev(`document.querySelector('#btn-add-book').click()`);
+    await waitFor(`document.querySelectorAll('.add-option').length === 4`, 4000, 'add-book menu');
+    await shot('17a-add-book-menu.png');
+    await ev(`document.querySelector('.add-option[data-add="paste"]').click()`);
     await waitFor(`!!document.querySelector('#p-text')`, 5000, 'paste modal');
     await setVal('#p-title', '粘贴的短篇');
     await setVal('#p-text', '第一章 开端\n\n他推开木门，屋里一片寂静。\n\n第二章 转折\n\n远处传来钟声，他慢慢抬起了头。\n');
@@ -491,7 +510,9 @@ async function main() {
     check('清空搜索后恢复书架', true);
 
     // 14.7) 网页链接导入
-    await ev(`document.querySelector('#btn-url').click()`);
+    await ev(`document.querySelector('#btn-add-book').click()`);
+    await waitFor(`document.querySelectorAll('.add-option').length === 4`, 4000, 'add-book menu 2');
+    await ev(`document.querySelector('.add-option[data-add="url"]').click()`);
     await waitFor(`!!document.querySelector('#u-url')`, 5000, 'url modal');
     await setVal('#u-url', `http://127.0.0.1:${mockPort}/article.html`);
     await shot('21-url-modal.png');

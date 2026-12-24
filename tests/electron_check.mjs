@@ -152,7 +152,7 @@ async function main() {
     await ev(`location.hash = '#/library'`);
     await waitFor(`!!document.querySelector('.book-card')`, 8000, 'book card');
     await sleep(250);
-    check('书库卡片渲染（封面 / 考纲 / 进度 / 按钮）', await ev(`!!document.querySelector('.book-cover .bc-char') && !!document.querySelector('.book-card .tag') && document.querySelectorAll('.book-card .btn').length === 3`));
+    check('书库卡片渲染（封面 / 考纲 / 进度 / 按钮）', await ev(`!!document.querySelector('.book-cover .bc-char') && !!document.querySelector('.book-card .tag') && document.querySelectorAll('.book-card .btn').length === 4 && !!document.querySelector('.book-card [data-act="append"]')`));
     await shot('e04-desktop-library-book.png');
 
     await ev(`document.querySelector('.book-card [data-act="read"]').click()`);

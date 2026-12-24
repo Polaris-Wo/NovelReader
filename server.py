@@ -422,6 +422,14 @@ def fetch_url_html(url: str, timeout: int = 25, max_bytes: int = 4 * 1024 * 1024
     return final_url, html_text
 
 
+def _norm_title(s: str) -> str:
+    return re.sub(r"\s+", "", s or "").lower()
+
+
+def _norm_para(s: str) -> str:
+    return re.sub(r"\s+", "", s or "")[:80]
+
+
 def _download_wikisource(book_id: str, subs: list):
     """后台逐章下载维基文库的章节内容，写入书籍。"""
     job = ONLINE_JOBS.get(book_id)
@@ -1348,6 +1356,71 @@ class Handler(BaseHTTPRequestHandler):
                 save_book(book)
                 summary = book_summary(book)
             return self.json_out({"ok": True, "book": summary})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/append$", path)
+        if m:
+            # 追更：给连载中的书追加新章节（粘贴文本 或 文件），自动分章并跳过已有章节
+            body = self.read_json()
+            bid = m.group(1)
+            incoming = []
+            files_in = body.get("files") or []
+            if files_in:
+                files = []
+                for f in files_in[:500]:
+                    name = str(f.get("name") or "未命名")
+                    rel = str(f.get("path") or "") or None
+                    try:
+                        data = base64.b64decode(f.get("data_b64") or "")
+                    except Exception:
+                        raise ValueError(f"文件 {name} 读取失败")
+                    if len(data) > 120 * 1024 * 1024:
+                        raise ValueError(f"文件 {name} 太大了")
+                    files.append((name, rel, data))
+                parsed = importer.parse_upload(files)
+                incoming.extend([c for c in parsed.get("chapters", []) if c.get("paragraphs")])
+            text = str(body.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+            if len(text.strip()) >= 10:
+                incoming.extend([c for c in importer.split_text_into_chapters(text) if c.get("paragraphs")])
+            if not incoming:
+                raise ValueError("没有解析出新的章节内容（粘贴一段正文或选择文件）")
+            with LOCK:
+                book = get_book(bid)
+                chapters = book.setdefault("chapters", [])
+                ex_titles, ex_firsts = set(), set()
+                for ch in chapters:
+                    t = _norm_title(ch.get("title", ""))
+                    if t:
+                        ex_titles.add(t)
+                    ps = ch.get("paragraphs") or []
+                    if ps:
+                        ex_firsts.add(_norm_para(ps[0]))
+                added, skipped, added_titles = 0, 0, []
+                for c in incoming:
+                    title = (c.get("title") or "").strip()[:80]
+                    paras = c["paragraphs"]
+                    norm_t = _norm_title(title)
+                    first = _norm_para(paras[0]) if paras else ""
+                    auto_title = bool(re.match(r"^第\d+节$", title))
+                    dup = bool(first and first in ex_firsts)
+                    if not dup and not auto_title and norm_t and norm_t in ex_titles:
+                        dup = True
+                    if dup:
+                        skipped += 1
+                        continue
+                    idx = len(chapters)
+                    chapters.append({"index": idx, "title": title or f"第{idx + 1}章",
+                                     "paragraphs": paras, "en": None, "en_title": None})
+                    if norm_t:
+                        ex_titles.add(norm_t)
+                    if first:
+                        ex_firsts.add(first)
+                    added += 1
+                    added_titles.append(title or f"第{idx + 1}章")
+                if added:
+                    save_book(book)
+                summary = book_summary(book)
+            return self.json_out({"ok": True, "added": added, "skipped": skipped,
+                                  "added_titles": added_titles, "book": summary})
 
         m = re.match(r"^/api/book/(b[0-9a-f]+)/delete$", path)
         if m:

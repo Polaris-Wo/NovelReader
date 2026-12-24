@@ -555,6 +555,50 @@ def run():
         mch = call(f"/api/book/{mid}/chapter/0")
         check(mch["title"] == "第一章 甲" and mch["paragraphs"] == ["甲的正文。"], f"md order/content: {mch}")
 
+        print("== 追更：给已有书追加章节 ==")
+        base_txt = "第一章 甲\n甲的第一段内容。\n\n第二章 乙\n乙的第一段内容。\n"
+        r = call("/api/import", {"files": [{"name": "追更测试.txt", "data_b64": base64.b64encode(base_txt.encode("utf-8")).decode()}]})
+        abid = r["book"]["id"]
+        check(r["book"]["chapter_count"] == 2, "append book created with 2 chapters")
+        add_txt = "第二章 乙\n乙的第一段内容（重新复制了一遍）。\n\n第三章 丙\n丙的新内容第一段，写得更长一点方便测试。\n\n第四章 丁\n丁的新内容第一段。\n"
+        r = call(f"/api/book/{abid}/append", {"text": add_txt})
+        check(r["ok"] and r["added"] == 2 and r["skipped"] == 1 and r["added_titles"] == ["第三章 丙", "第四章 丁"] and r["book"]["chapter_count"] == 4, f"append by text: { {k: r[k] for k in ('added', 'skipped', 'added_titles')} }")
+        bk = call(f"/api/book/{abid}")
+        check([c["title"] for c in bk["chapters"]] == ["第一章 甲", "第二章 乙", "第三章 丙", "第四章 丁"] and [c["status"] for c in bk["chapters"]] == ["none"] * 4, f"append order/status: {[c['title'] for c in bk['chapters']]}")
+        ch_dup = call(f"/api/book/{abid}/chapter/1")
+        check(ch_dup["paragraphs"] == ["乙的第一段内容。"], "existing chapter untouched after append")
+        ch_new = call(f"/api/book/{abid}/chapter/2")
+        check(ch_new["paragraphs"] == ["丙的新内容第一段，写得更长一点方便测试。"] and ch_new["en"] is None, f"appended chapter content: {ch_new['paragraphs']}")
+        r = call(f"/api/book/{abid}/append", {"text": add_txt})
+        check(r["ok"] and r["added"] == 0 and r["skipped"] == 3 and r["book"]["chapter_count"] == 4, f"append duplicate only: {r['added']} {r['skipped']}")
+        r = call(f"/api/book/{abid}/append", {"text": "丙的新内容第一段，写得更长一点方便测试。"})
+        check(r["ok"] and r["added"] == 0 and r["skipped"] == 1, f"append duplicate by content: {r['added']} {r['skipped']}")
+        r = call(f"/api/book/{abid}/append", {"files": [{"name": "第五章 戊.md", "path": "追更/第五章 戊.md", "data_b64": base64.b64encode("# 第五章 戊\n\n戊的新内容。".encode("utf-8")).decode()}]})
+        check(r["ok"] and r["added"] == 1 and r["book"]["chapter_count"] == 5 and "戊的新内容。" in call(f"/api/book/{abid}/chapter/4")["paragraphs"], f"append by md file: {r['added']}")
+        for bad in ({"text": "短"}, {"text": ""}):
+            try:
+                call(f"/api/book/{abid}/append", bad)
+                check(False, "bad append should fail")
+            except urllib.error.HTTPError as e:
+                check(e.code == 400, f"bad append 400 got {e.code}")
+        try:
+            call("/api/book/b000000000000/append", {"text": "一段足够长的正文内容用来测试不存在的书。"})
+            check(False, "append missing book should 404")
+        except urllib.error.HTTPError as e:
+            check(e.code == 404, f"append missing 404 got {e.code}")
+        # 已翻译章节在追更后保持不变
+        call(f"/api/book/{abid}/translate", {"mode": "list", "chapters": [2]})
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            job = call(f"/api/book/{abid}/job")["job"]
+            if job["status"] != "running":
+                break
+            time.sleep(0.3)
+        call(f"/api/book/{abid}/append", {"text": "第六章 己\n己的新内容。"})
+        c2 = call(f"/api/book/{abid}/chapter/2")
+        c5 = call(f"/api/book/{abid}/chapter/5")
+        check(c2["status"] == "done" and c2["en"][0].startswith("EN[") and c5["paragraphs"] == ["己的新内容。"] and c5["status"] == "none", f"translated chapter kept after append: {c2['status']} / new {c5['status']}")
+
         print("== 删除 ==")
         r = call(f"/api/book/{eid}/delete", {})
         check(r["ok"], "delete epub book")

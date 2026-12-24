@@ -829,3 +829,28 @@ dl.kv dd { margin: 0; word-break: break-all; }
 .rank-more { margin: 8px auto 0; display: flex; }
 .stats-cols .top-card .rank-item { align-items: flex-start; }
 .stats-cols .top-card .rank-badge { margin-top: 3px; }
+
+/* ============ v1.2.2：全屏阅读时隐藏顶部标题栏与左侧导航栏 ============ */
+body.fs .titlebar, body.fs .rail { display: none; }
+body.fs .reader { padding: 8px 14px 12px 10px; }
+
+/* ============ v1.2.2：书库「＋ 添加书籍」菜单 ============ */
+.lib-head-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.lib-head-right .btn.primary { height: 38px; padding: 0 18px; }
+.shelf-tip { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-3); }
+.shelf-tip svg { width: 13px; height: 13px; }
+#library-page.drop-active { outline: 2px dashed var(--accent); outline-offset: -8px; border-radius: 18px; background: color-mix(in srgb, var(--accent-soft) 35%, transparent); }
+.add-menu { display: flex; flex-direction: column; gap: 8px; }
+.add-option {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px;
+  border: 1.5px solid var(--border); border-radius: 14px; background: var(--surface); transition: border-color .14s, background .14s, transform .14s;
+}
+.add-option:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); background: var(--surface-2); transform: translateY(-1px); }
+.ao-icon { flex: none; width: 38px; height: 38px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; }
+.ao-icon svg { width: 19px; height: 19px; }
+.ao-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ao-text b { font-size: 14px; font-weight: 700; }
+.ao-text i { font-style: normal; font-size: 12px; color: var(--text-2); line-height: 1.5; }
+.ao-arrow { color: var(--text-3); width: 16px; height: 16px; flex: none; }
+.ao-arrow svg { width: 100%; height: 100%; }
+.empty-shelf .btn { margin-top: 12px; }

@@ -90,7 +90,7 @@ def split_by_length(paragraphs: list, title_prefix: str = "第{}节") -> list:
 def split_text_into_chapters(text: str) -> list:
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     heads = [i for i, ln in enumerate(lines) if CH_HEAD_RE.match(ln)]
-    if len(heads) < 2:
+    if len(heads) == 0:
         paras = lines_to_paragraphs(lines)
         return split_by_length(paras) if paras else []
     chapters = []
