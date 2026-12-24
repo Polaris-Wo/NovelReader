@@ -27,6 +27,9 @@
 
 ## 数据与配置格式
 
+- 词典释义：ECDICT 原始 `translation`/`definition` 里的分行是字面量 `\n`，`dict_service._clean_multiline()` 在 lookup 时统一转成真实换行；前端 `transHtml()`（static/app.js）按行并以 `a.` / `adv.` / `n.` 等词性小标签渲染（点词弹窗、生词本、复习、排行）。新增显示释义的地方请复用 `transHtml()`。
+- 应用只作为桌面客户端使用：`server.py` 不再自动打开浏览器，也不提供网页版入口。
+
 - **数据目录解析（main.js `loadDataDir()`）**：`NOVELREADER_DATA` 环境变量 > `%APPDATA%\NovelReader\storage.json`（设置里改过位置才有，`{"data_dir": "..."}`）> 安装版布局（exe 在 `<A>\app\` 下时用同级 `<A>\data`）> `%APPDATA%\NovelReader\data`
 - `%APPDATA%\NovelReader\` 另有：`window.json`（窗口位置）、`server.log`、Electron 自身的 Cache
 - **`config.json`（数据目录内）**：`{"exam": "cet4", "active_service": "s…", "services": [{"id","name","provider","base_url","api_key","model","models":[…],"temperature","timeout","created_at","updated_at"}]}`。旧格式 `{"api": {...}}` 在 `_normalize_config()` 里迁移成 id 固定为 `s_migrated` 的服务；`/api/config` 仍兼容旧 `api` 写法
