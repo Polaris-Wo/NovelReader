@@ -221,6 +221,11 @@ function killServer() {
   } catch (e) { /* ignore */ }
 }
 
+ipcMain.on('toggle-fullscreen', () => {
+  if (!win || win.isDestroyed()) return;
+  try { win.setFullScreen(!win.isFullScreen()); } catch (err) { /* ignore */ }
+});
+
 ipcMain.on('set-theme', (e, theme) => {
   if (!win || win.isDestroyed() || process.platform === 'darwin') return;
   try { win.setTitleBarOverlay(overlayColors(theme)); } catch (err) { /* ignore */ }

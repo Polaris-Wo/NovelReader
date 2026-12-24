@@ -283,6 +283,12 @@ async function main() {
     const pop2 = await ev(`document.querySelector('#word-pop').innerText`);
     check('标记「模糊」后加入生词本并高亮正文单词', pop2.includes('已在生词本') && await ev(`document.querySelectorAll('.w.saved-fuzzy').length > 0`));
     await ev(`document.querySelector('#pop-close').click()`);
+    // 点弹窗外面自动关闭
+    await ev(`[...document.querySelectorAll('.w')].find((el) => el.dataset.w === 'reluctantly').click()`);
+    await waitFor(`!document.querySelector('#word-pop').hidden`, 4000, 'popup reopen');
+    await ev(`document.querySelector('.chapter-head').click()`);
+    await waitFor(`document.querySelector('#word-pop').hidden`, 3000, 'popup closed by outside click');
+    check('点弹窗外面 → 单词弹窗自动关闭', true);
 
     // 11) 三种模式切换
     await ev(`document.querySelector('#mode-seg [data-mode="bi"]').click()`);
@@ -304,6 +310,56 @@ async function main() {
     await sleep(150);
     check('A+ 放大字号', (await ev(`getComputedStyle(document.documentElement).getPropertyValue('--reader-font').trim()`)) === '21px');
 
+    // 阅读外观浮层（Aa）：字号/行距滑块 + 字体/版心
+    await ev(`document.querySelector('#btn-aa').click()`);
+    await waitFor(`!document.querySelector('#reader-pop').hidden`, 3000, 'appearance popover');
+    check('Aa 外观浮层：字号/行距滑块 + 字体/版心选项', await ev(`!!document.querySelector('#set-font') && !!document.querySelector('#set-lh') && document.querySelectorAll('#rp-font button').length === 2 && document.querySelectorAll('#rp-width button').length === 3 && document.querySelector('#val-font').textContent === '21px'`));
+    await shot('10b-reader-appearance.png');
+    await ev(`document.querySelector('#rp-font [data-set-font="sans"]').click()`);
+    await sleep(150);
+    check('字体切换为「无衬线」生效', (await ev(`getComputedStyle(document.querySelector('.en-text')).fontFamily`)).includes('Segoe UI'));
+    await ev(`document.querySelector('#rp-font [data-set-font="serif"]').click()`);
+    await ev(`document.querySelector('#rp-width [data-set-width="wide"]').click()`);
+    await sleep(150);
+    check('版心切换为「宽」：章节最大宽度 960px', (await ev(`getComputedStyle(document.querySelector('.chapter')).maxWidth`)) === '960px');
+    await ev(`document.querySelector('#rp-width [data-set-width="normal"]').click()`);
+    await ev(`(() => { const el = document.querySelector('#set-lh'); el.value = '2.1'; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(150);
+    check('行距滑块调整生效（2.10）', (await ev(`getComputedStyle(document.documentElement).getPropertyValue('--reader-lh').trim()`)) === '2.1');
+    await ev(`document.querySelector('.chapter-head').click()`);
+    await waitFor(`document.querySelector('#reader-pop').hidden`, 3000, 'popover closes on outside click');
+    check('点外面关闭外观浮层', true);
+
+    // 章节阅读进度条
+    const prog = await ev(`(() => { const sc = document.querySelector('#reader-scroll'); sc.scrollTop = sc.scrollHeight; sc.dispatchEvent(new Event('scroll')); return new Promise((res) => requestAnimationFrame(() => res(document.querySelector('#read-progress-fill').style.width))); })()`);
+    check(`章节阅读进度条随滚动更新（滚到底部 → ${prog}）`, parseFloat(prog) >= 99);
+    await ev(`(() => { const sc = document.querySelector('#reader-scroll'); sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll')); })()`);
+    await sleep(150);
+
+    // 朗读（整章 / 单段）：有可用语音时验证播放态与高亮；无可用语音（如无头环境）时验证优雅提示
+    const hasTts = await ev(`'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function'`);
+    if (hasTts) {
+      await ev(`document.querySelector('#btn-tts').click()`);
+      await sleep(350);
+      const ttsState = await ev(`({ active: document.querySelector('#btn-tts').classList.contains('active'), playing: document.querySelectorAll('.para.playing').length, notice: [...document.querySelectorAll('.toast')].some((x) => x.textContent.includes('朗读')) })`);
+      if (ttsState.active) {
+        check('点朗读按钮：进入播放态并高亮当前段', ttsState.playing === 1, JSON.stringify(ttsState));
+        await ev(`document.querySelector('#btn-tts').click()`);
+        await sleep(250);
+        check('再点停止朗读：播放态取消、高亮消失', await ev(`!document.querySelector('#btn-tts').classList.contains('active') && document.querySelectorAll('.para.playing').length === 0`));
+        await ev(`document.querySelector('.para [data-act="speak-para"]').click()`);
+        await sleep(250);
+        const sp = await ev(`({ playing: document.querySelectorAll('.para.playing').length, active: document.querySelector('#btn-tts').classList.contains('active') })`);
+        check('段落朗读按钮：只高亮该段', sp.playing === 1 && sp.active, JSON.stringify(sp));
+        await ev(`document.querySelector('#btn-tts').click()`);
+        await sleep(200);
+      } else {
+        check('当前环境无可用语音：点朗读后给出提示且不报错', ttsState.notice && ttsState.playing === 0, JSON.stringify(ttsState));
+      }
+    } else {
+      check('当前环境不支持语音合成，跳过朗读检查', true);
+    }
+
     // 12) 刷新页面：状态恢复 + 已保存生词高亮
     await cdp.send('Page.reload');
     await sleep(600);
@@ -315,8 +371,8 @@ async function main() {
     await waitFor(`!!document.querySelector('.stats-grid') && document.querySelectorAll('.subnav').length === 0`, 8000, 'home stats');
     await waitFor(`document.querySelector('#rank-top') && document.querySelector('#rank-top').innerText.includes('reluctantly')`, 6000, 'lookup recorded');
     const stt = await ev(`({ nums: [...document.querySelectorAll('.sc-num')].map((e) => e.textContent), bars: document.querySelectorAll('.bar-col').length, top: document.querySelector('#rank-top').innerText, recent: document.querySelector('#rank-recent').innerText, ranges: document.querySelectorAll('#stats-range .chip').length, hasBar: !!document.querySelector('#rank-top .rank-bar i'), no: document.querySelector('#rank-top .rank-no') ? document.querySelector('#rank-top .rank-no').textContent : '', tabs: document.querySelectorAll('.page-tabs a').length })`);
-    check('学习统计（首页）：点词次数被记录，点击最多按次数排行（名次 + 次数条 + 时间范围）', /1\s*次/.test(stt.top) && stt.recent.includes('reluctantly') && stt.bars === 14 && stt.ranges === 3 && stt.hasBar && stt.no === '1' && stt.tabs === 2, JSON.stringify(stt).slice(0, 220));
-    check('统计卡片：累计点词 / 不同单词 / 生词本 / 近 7 天新增', stt.nums.length === 4 && stt.nums[0].startsWith('1') && stt.nums[1].startsWith('1') && stt.nums[2].startsWith('1'), JSON.stringify(stt.nums));
+    check('学习统计（首页）：点词次数被记录，点击最多按次数排行（名次 + 次数条 + 时间范围）', /[1-9]\d*\s*次/.test(stt.top) && stt.recent.includes('reluctantly') && stt.bars === 14 && stt.ranges === 3 && stt.hasBar && stt.no === '1' && stt.tabs === 2, JSON.stringify(stt).slice(0, 220));
+    check('统计卡片：累计点词 / 不同单词 / 生词本 / 近 7 天新增', stt.nums.length === 4 && parseInt(stt.nums[0]) >= 1 && parseInt(stt.nums[1]) >= 1 && parseInt(stt.nums[2]) >= 1, JSON.stringify(stt.nums));
     await ev(`document.querySelector('#stats-range [data-range="7d"]').click()`);
     await waitFor(`!!document.querySelector('#stats-range .chip.on') && document.querySelector('#stats-range .chip.on').dataset.range === '7d'`, 4000, 'range 7d');
     check('时间范围切换（近 7 天）后排行仍显示 reluctantly', await ev(`document.querySelector('#rank-top').innerText.includes('reluctantly')`));

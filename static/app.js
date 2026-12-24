@@ -23,6 +23,8 @@ const ICONS = {
   chevR: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
   list: '<path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11"/><circle cx="4.5" cy="6.5" r=".9" fill="currentColor"/><circle cx="4.5" cy="12" r=".9" fill="currentColor"/><circle cx="4.5" cy="17.5" r=".9" fill="currentColor"/>',
   play: '<path d="M7 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" stroke="none"/>',
+  expand: '<path d="M4.5 9.5v-5h5M19.5 9.5v-5h-5M4.5 14.5v5h5M19.5 14.5v5h-5"/>',
   bookmark: '<path d="M6.6 4.5h10.8a1 1 0 0 1 1 1V20l-6.4-4-6.4 4V5.5a1 1 0 0 1 1-1z"/>',
   home: '<path d="M4 11.2L12 4.5l8 6.7V19a1.5 1.5 0 0 1-1.5 1.5h-4.2v-5.3H9.7v5.3H5.5A1.5 1.5 0 0 1 4 19z"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
@@ -78,7 +80,7 @@ function ic(name, size) {
 }
 
 const FAM_NAME = { new: '陌生', fuzzy: '模糊', known: '掌握' };
-const DEFAULT_PREFS = { theme: 'light', fontSize: 20, mode: 'en', showGloss: true, tocOpen: true };
+const DEFAULT_PREFS = { theme: 'light', fontSize: 20, lineHeight: 1.95, fontFamily: 'serif', pageWidth: 'normal', mode: 'en', showGloss: true, tocOpen: true };
 
 function loadPrefs() {
   try { return Object.assign({}, DEFAULT_PREFS, JSON.parse(localStorage.getItem('nr_prefs') || '{}')); }
@@ -105,6 +107,8 @@ const S = {
   readBookId: null,
   readLastTick: 0,
   readTimer: null,
+  tts: { playing: false, token: 0 },
+  isFullscreen: false,
 };
 const R = {              // 阅读器状态
   bookId: null, idx: -1, meta: null, chapter: null, popup: null,
@@ -160,7 +164,12 @@ function hashHue(str) {
 }
 
 function applyReaderVars() {
-  document.documentElement.style.setProperty('--reader-font', (S.prefs.fontSize || 20) + 'px');
+  const p = S.prefs;
+  document.documentElement.style.setProperty('--reader-font', (p.fontSize || 20) + 'px');
+  document.documentElement.style.setProperty('--reader-lh', String(p.lineHeight || 1.95));
+  document.documentElement.style.setProperty('--reader-font-family', p.fontFamily === 'sans' ? 'var(--sans)' : 'var(--serif)');
+  const widths = { narrow: '620px', normal: '780px', wide: '960px' };
+  document.documentElement.style.setProperty('--chapter-max', widths[p.pageWidth] || widths.normal);
 }
 function savePrefs() {
   try { localStorage.setItem('nr_prefs', JSON.stringify(S.prefs)); } catch (e) { /* ignore */ }
@@ -703,6 +712,7 @@ async function showReader(bookId, idx) {
   updateNav();
   hidePopup();
   hideChip();
+  ttsStop();
   $('#modal-root').innerHTML = '';
   if (R.bookId !== bookId || !R.meta) {
     try {
@@ -752,6 +762,7 @@ async function showReader(bookId, idx) {
       }
     });
   }
+  setTimeout(updateReadProgress, 150);
   api(`/api/book/${bookId}/progress`, { chapter: idx }).catch(() => {});
 }
 
@@ -767,6 +778,7 @@ function renderReaderShell() {
       <div class="toc-list" id="toc-list"></div>
     </aside>
     <section class="reader-main">
+      <div class="read-progress"><i id="read-progress-fill"></i></div>
       <div class="reader-toolbar" id="reader-toolbar">
         <div class="tb-left">
           <button class="icon-btn" id="btn-toc" title="显示 / 隐藏目录">${ic('list')}</button>
@@ -782,8 +794,17 @@ function renderReaderShell() {
         </div>
         <div class="tb-right">
           <label class="chk" title="超纲词后面用小字标出中文意思"><input type="checkbox" id="chk-gloss"> 超纲词注释</label>
-          <button class="icon-btn" data-act="font-dec" title="缩小字号">A-</button>
-          <button class="icon-btn" data-act="font-inc" title="放大字号">A+</button>
+          <button class="icon-btn" id="btn-tts" data-act="tts-chapter" title="朗读正文（英文）"></button>
+          <div class="aa-wrap">
+            <button class="icon-btn aa-btn" id="btn-aa" title="阅读外观：字号 / 行距 / 字体 / 页宽">Aa</button>
+            <div class="reader-pop" id="reader-pop" hidden>
+              <div class="rp-row"><label>字号</label><button class="rp-btn" data-act="font-dec" title="缩小字号">A-</button><input type="range" id="set-font" min="15" max="28" step="1" aria-label="字号"><button class="rp-btn" data-act="font-inc" title="放大字号">A+</button><span class="rp-val" id="val-font"></span></div>
+              <div class="rp-row"><label>行距</label><input type="range" id="set-lh" min="1.6" max="2.3" step="0.05" aria-label="行距"><span class="rp-val" id="val-lh"></span></div>
+              <div class="rp-row"><label>字体</label><div class="rp-seg" id="rp-font"><button data-set-font="serif">衬线</button><button data-set-font="sans">无衬线</button></div></div>
+              <div class="rp-row"><label>版心</label><div class="rp-seg" id="rp-width"><button data-set-width="narrow">窄</button><button data-set-width="normal">标准</button><button data-set-width="wide">宽</button></div></div>
+            </div>
+          </div>
+          <button class="icon-btn" id="btn-full" data-act="toggle-fullscreen" title="全屏阅读（F11）">${ic('expand')}</button>
         </div>
       </div>
       <div class="reader-scroll" id="reader-scroll">
@@ -803,9 +824,26 @@ function renderReaderShell() {
     savePrefs();
     renderChapterArea(true);
   };
+  const aaBtn = $('#btn-aa');
+  if (aaBtn) aaBtn.onclick = (e) => {
+    e.stopPropagation();
+    const pop = $('#reader-pop');
+    const willOpen = pop.hidden;
+    pop.hidden = !willOpen;
+    aaBtn.classList.toggle('active', willOpen);
+    if (willOpen) syncReaderPop();
+  };
+  const setFontEl = $('#set-font');
+  if (setFontEl) setFontEl.addEventListener('input', (e) => { S.prefs.fontSize = +e.target.value; savePrefs(); syncReaderPop(); });
+  const setLhEl = $('#set-lh');
+  if (setLhEl) setLhEl.addEventListener('input', (e) => { S.prefs.lineHeight = +e.target.value; savePrefs(); syncReaderPop(); });
+  syncReaderPop();
+  updateTtsBtn();
+  updateReadProgress();
   const sc = $('#reader-scroll');
   let saveTimer = null;
   sc.addEventListener('scroll', () => {
+    updateReadProgress();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveScroll, 900);
   }, { passive: true });
@@ -820,6 +858,125 @@ function renderReaderShell() {
   });
 }
 
+function syncReaderPop() {
+  const f = $('#set-font');
+  const lh = $('#set-lh');
+  if (f) f.value = S.prefs.fontSize || 20;
+  if (lh) lh.value = S.prefs.lineHeight || 1.95;
+  const vf = $('#val-font');
+  if (vf) vf.textContent = (S.prefs.fontSize || 20) + 'px';
+  const vl = $('#val-lh');
+  if (vl) vl.textContent = Number(S.prefs.lineHeight || 1.95).toFixed(2);
+  $$('#rp-font [data-set-font]').forEach((b) => b.classList.toggle('on', b.dataset.setFont === (S.prefs.fontFamily === 'sans' ? 'sans' : 'serif')));
+  $$('#rp-width [data-set-width]').forEach((b) => b.classList.toggle('on', b.dataset.setWidth === (S.prefs.pageWidth || 'normal')));
+}
+
+function updateReadProgress() {
+  const sc = $('#reader-scroll');
+  const fill = $('#read-progress-fill');
+  if (!sc || !fill) return;
+  const max = sc.scrollHeight - sc.clientHeight;
+  const pct = max > 0 ? Math.min(100, Math.max(0, (sc.scrollTop / max) * 100)) : 100;
+  fill.style.width = pct.toFixed(1) + '%';
+}
+
+// ----- 朗读（Electron / 浏览器自带的英文语音） -----
+function ttsParaText(i) {
+  const ch = R.chapter;
+  if (!ch) return '';
+  if (ch.lang === 'en' || isOrigBook()) return (ch.paragraphs || [])[i] || '';
+  return (ch.en || [])[i] || '';
+}
+function splitForTts(text) {
+  const parts = text.match(/[^.!?…]+[.!?…]+["”’')\]]*|[^.!?…]+$/g) || [text];
+  const out = [];
+  let cur = '';
+  for (const raw of parts) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (cur && (cur + ' ' + s).length > 260) { out.push(cur); cur = s; }
+    else cur = cur ? cur + ' ' + s : s;
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [text];
+}
+function updateTtsBtn() {
+  const b = $('#btn-tts');
+  if (!b) return;
+  const on = !!(S.tts && S.tts.playing);
+  b.innerHTML = on ? ic('stop') : ic('play');
+  b.classList.toggle('active', on);
+  b.title = on ? '停止朗读' : '朗读正文（英文）';
+}
+function ttsStop() {
+  if (!S.tts) return;
+  S.tts.token = (S.tts.token || 0) + 1;
+  S.tts.playing = false;
+  try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  $$('#chapter .para.playing').forEach((el) => el.classList.remove('playing'));
+  updateTtsBtn();
+}
+function ttsSupported() {
+  return typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance === 'function';
+}
+function ttsSpeakList(idxs) {
+  if (!ttsSupported()) { toast('当前环境不支持朗读', 'error'); return; }
+  const token = (S.tts.token = (S.tts.token || 0) + 1);
+  S.tts.playing = true;
+  updateTtsBtn();
+  let k = 0;
+  const next = () => {
+    if (token !== S.tts.token) return;
+    $$('#chapter .para.playing').forEach((el) => el.classList.remove('playing'));
+    const i = idxs[k++];
+    if (i === undefined) { ttsStop(); return; }
+    const el = document.querySelector(`#chapter .para[data-i="${i}"]`);
+    if (el) { el.classList.add('playing'); el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    const chunks = splitForTts(ttsParaText(i));
+    let ci = 0;
+    const speakChunk = () => {
+      if (token !== S.tts.token) return;
+      if (ci >= chunks.length) { next(); return; }
+      try {
+        const u = new SpeechSynthesisUtterance(chunks[ci++]);
+        u.lang = 'en-US';
+        u.rate = 0.95;
+        u.onend = () => { if (token === S.tts.token) speakChunk(); };
+        u.onerror = (ev) => {
+          if (token !== S.tts.token) return;
+          const errName = ev && ev.error;
+          if (errName === 'interrupted' || errName === 'canceled') return;   // 被主动停止，忽略
+          ttsStop();
+          toast('朗读失败：当前环境没有可用的英文语音', 'error');
+        };
+        window.speechSynthesis.speak(u);
+      } catch (err) {
+        if (token === S.tts.token) {
+          ttsStop();
+          toast('朗读失败：当前环境不支持语音合成', 'error');
+        }
+      }
+    };
+    speakChunk();
+  };
+  try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  next();
+}
+function ttsChapter() {
+  if (S.tts && S.tts.playing) { ttsStop(); return; }
+  const paras = $$('#chapter .para[data-i]');
+  if (!paras.length) { toast('这一章还没有可朗读的英文内容'); return; }
+  // 从当前视口顶部附近的段落开始读
+  let start = +paras[0].dataset.i;
+  for (const el of paras) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > 120) { start = +el.dataset.i; break; }
+  }
+  const idxs = paras.map((el) => +el.dataset.i).filter((i) => i >= start && ttsParaText(i).trim());
+  if (!idxs.length) { toast('这一章还没有可朗读的英文内容'); return; }
+  ttsSpeakList(idxs);
+}
+
 async function renderReader(keepScroll = true) {
   if (S.view !== 'reader' || !R.chapter || !R.meta) return;
   if (!$('#mode-seg')) return;
@@ -832,7 +989,12 @@ async function renderReader(keepScroll = true) {
   const cg = $('#chk-gloss');
   if (cg) cg.checked = !!S.prefs.showGloss;
   const tb = $('#tb-book');
-  if (tb) { tb.textContent = `《${R.meta.book.title}》`; tb.title = R.meta.book.title; }
+  if (tb) {
+    const total = (R.meta.chapters || []).length;
+    tb.textContent = `《${R.meta.book.title}》 · 第 ${R.idx + 1}/${total} 章`;
+    tb.title = R.meta.book.title;
+  }
+  syncReaderPop();
   const toc = $('#toc');
   if (toc) toc.classList.toggle('collapsed', !S.prefs.tocOpen);
   renderToc();
@@ -1054,7 +1216,10 @@ async function renderChapterArea(keepScroll = true) {
     if (token !== R.renderToken) return;
     let body0 = '';
     ch.paragraphs.forEach((enText, i) => {
-      body0 += `<div class="para" data-i="${i}"><div class="en-text">${renderEnTokens(enText, examKey)}</div></div>`;
+      body0 += `<div class="para" data-i="${i}">
+        <div class="para-tools"><button class="para-btn" data-act="speak-para" title="朗读这一段">${ic('volume')}</button></div>
+        <div class="en-text">${renderEnTokens(enText, examKey)}</div>
+      </div>`;
     });
     area.innerHTML = head + body0;
     applyScroll(area, sc, keepScroll, prevRatio);
@@ -1110,7 +1275,10 @@ async function renderChapterArea(keepScroll = true) {
     }
     const open = R.zhState.has(i) ? R.zhState.get(i) : (mode === 'bi');
     body += `<div class="para ${open && mode === 'en' ? 'zh-open' : ''}" data-i="${i}">
-      <button class="para-btn" data-act="toggle-zh" title="${open ? '隐藏中文原文' : '显示中文原文'}">${open && mode === 'en' ? '原' : '译'}</button>
+      <div class="para-tools">
+        <button class="para-btn" data-act="toggle-zh" title="${open ? '隐藏中文原文' : '显示中文原文'}">${open && mode === 'en' ? '原' : '译'}</button>
+        <button class="para-btn" data-act="speak-para" title="朗读这一段">${ic('volume')}</button>
+      </div>
       <div class="en-text">${renderEnTokens(en, examKey)}</div>
       <div class="zh-orig" ${open ? '' : 'hidden'}>${esc(zh)}</div>
     </div>`;
@@ -1135,7 +1303,10 @@ function applyScroll(area, sc, keepScroll, prevRatio) {
     requestAnimationFrame(() => {
       const max = sc.scrollHeight - sc.clientHeight;
       sc.scrollTop = prevRatio * max;
+      updateReadProgress();
     });
+  } else {
+    requestAnimationFrame(updateReadProgress);
   }
 }
 
@@ -2238,7 +2409,7 @@ function aboutTabHtml(st) {
   return `<section class="card">
     <h2>关于 小说精读器</h2>
     <dl class="kv">
-      <dt>版本</dt><dd>v1.1.0</dd>
+      <dt>版本</dt><dd>v1.2.1</dd>
       <dt>运行方式</dt><dd>${runtime}</dd>
       <dt>本地词典</dt><dd>ECDICT · ${st.dict_count} 词条（含中文释义、英文释义、音标、考纲标签、词频、词形变化；MIT 协议）
         <a class="link" href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noopener">github.com/skywind3000/ECDICT ${ic('external')}</a></dd>
@@ -2369,6 +2540,12 @@ document.addEventListener('click', async (e) => {
   const provBtn = t.closest('.prov[data-prov]');
   if (provBtn) { selectProvider(provBtn.dataset.prov); return; }
 
+  // 阅读外观：字体 / 版心
+  const setFontBtn = t.closest('#rp-font [data-set-font]');
+  if (setFontBtn) { S.prefs.fontFamily = setFontBtn.dataset.setFont === 'sans' ? 'sans' : 'serif'; savePrefs(); syncReaderPop(); return; }
+  const setWidthBtn = t.closest('#rp-width [data-set-width]');
+  if (setWidthBtn) { S.prefs.pageWidth = setWidthBtn.dataset.setWidth || 'normal'; savePrefs(); syncReaderPop(); return; }
+
   // 生词本筛选
   const filterBtn = t.closest('#vocab-filter [data-filter]');
   if (filterBtn) { V.filter = filterBtn.dataset.filter; renderVocab(); return; }
@@ -2450,11 +2627,48 @@ document.addEventListener('click', async (e) => {
   switch (act) {
     case 'toggle-zh': {
       const para = actEl.closest('.para');
-      if (!para) return;
+      const zhEl = para ? para.querySelector('.zh-orig') : null;
+      if (!para || !zhEl) break;
+      const opening = zhEl.hidden;
+      zhEl.hidden = !opening;
+      para.classList.toggle('zh-open', opening && S.prefs.mode === 'en');
+      actEl.textContent = opening && S.prefs.mode === 'en' ? '原' : '译';
+      actEl.title = opening ? '隐藏中文原文' : '显示中文原文';
+      break;
+    }
+    case 'speak-para': {
+      const para = actEl.closest('.para');
+      if (!para) break;
+      if (S.tts && S.tts.playing) { ttsStop(); break; }
       const i = +para.dataset.i;
-      const cur = R.zhState.has(i) ? R.zhState.get(i) : (S.prefs.mode === 'bi');
-      R.zhState.set(i, !cur);
-      renderChapterArea(true);
+      if (!ttsParaText(i).trim()) { toast('这一段还没有英文内容'); break; }
+      ttsSpeakList([i]);
+      break;
+    }
+    case 'tts-chapter':
+      ttsChapter();
+      break;
+    case 'toggle-fullscreen': {
+      if (window.novelDesktop && window.novelDesktop.toggleFullscreen) {
+        S.isFullscreen = !S.isFullscreen;
+        window.novelDesktop.toggleFullscreen();
+      } else if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+      break;
+    }
+    case 'set-font-family': {
+      S.prefs.fontFamily = actEl.dataset.value === 'sans' ? 'sans' : 'serif';
+      savePrefs();
+      syncReaderPop();
+      break;
+    }
+    case 'set-page-width': {
+      S.prefs.pageWidth = ['narrow', 'normal', 'wide'].includes(actEl.dataset.value) ? actEl.dataset.value : 'normal';
+      savePrefs();
+      syncReaderPop();
       break;
     }
     case 'tr-chapter':
@@ -2491,10 +2705,12 @@ document.addEventListener('click', async (e) => {
     case 'font-dec':
       S.prefs.fontSize = Math.max(15, (S.prefs.fontSize || 20) - 1);
       savePrefs();
+      syncReaderPop();
       break;
     case 'font-inc':
       S.prefs.fontSize = Math.min(28, (S.prefs.fontSize || 20) + 1);
       savePrefs();
+      syncReaderPop();
       break;
     case 'ai-word':
       runWordExplain();
@@ -2534,17 +2750,49 @@ document.addEventListener('change', (e) => {
   renderModelPicker();
 });
 
+// 点外面关闭：阅读外观浮层 / 单词弹窗（用 composedPath，弹窗内容重绘后事件目标已脱离 DOM 也能正确判断）
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  const rpop = $('#reader-pop');
+  const inAa = path.includes(rpop) || (t instanceof Element && !!t.closest('.aa-wrap'));
+  if (rpop && !rpop.hidden && !inAa) {
+    rpop.hidden = true;
+    const b = $('#btn-aa');
+    if (b) b.classList.remove('active');
+  }
+  const pop = $('#word-pop');
+  const inPop = path.includes(pop) || (t instanceof Element && !!t.closest('#word-pop'));
+  const inSkip = t instanceof Element && (t.closest('.w') || t.closest('.gloss') || t.closest('#sel-chip'));
+  if (R.popup && !inPop && !inSkip) hidePopup();
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target && e.target.id === 'svc-manual-input') {
     e.preventDefault();
     manualAddModel();
     return;
   }
+  if (e.key === 'F11') {
+    e.preventDefault();
+    if (window.novelDesktop && window.novelDesktop.toggleFullscreen) {
+      S.isFullscreen = !S.isFullscreen;
+      window.novelDesktop.toggleFullscreen();
+    } else if (document.fullscreenElement) document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+    return;
+  }
   if (e.key === 'Escape') {
     if (R.popup) { hidePopup(); return; }
     const mask = $('#modal-mask');
     if (mask) { $('#modal-root').innerHTML = ''; return; }
-    if (V.review) closeReview();
+    if (V.review) { closeReview(); return; }
+    const rpop = $('#reader-pop');
+    if (rpop && !rpop.hidden) { rpop.hidden = true; const b = $('#btn-aa'); if (b) b.classList.remove('active'); return; }
+    if (S.isFullscreen && window.novelDesktop && window.novelDesktop.toggleFullscreen) {
+      S.isFullscreen = false;
+      window.novelDesktop.toggleFullscreen();
+    }
     return;
   }
   const tag = (e.target && e.target.tagName) || '';
@@ -2565,6 +2813,7 @@ async function route() {
   if (!h.startsWith('book/') && S.view === 'reader') {
     stopReadingClock(true);   // 离开阅读器：把这次阅读时长记下来
     stopOnlinePoll();
+    ttsStop();
   }
   if (h.startsWith('book/')) {
     const parts = h.split('/');
