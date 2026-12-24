@@ -90,6 +90,13 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        if u.path == "/github/releases/latest":
+            payload = {"tag_name": "v9.9.9", "name": "v9.9.9",
+                       "html_url": "https://github.com/Polaris-Wo/NovelReader/releases/tag/v9.9.9",
+                       "body": "更新说明：测试新版本\n- 新功能 A\n- 修复 B", "published_at": "2026-12-24T00:00:00Z",
+                       "assets": [{"name": "NovelReader-Setup-9.9.9.exe", "size": 123456,
+                                   "browser_download_url": "https://github.com/Polaris-Wo/NovelReader/releases/download/v9.9.9/NovelReader-Setup-9.9.9.exe"}]}
+            return self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
         if u.path == "/ws_api":
             return self._ws(u.path, q)
         if u.path.startswith("/gutenberg/"):

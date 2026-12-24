@@ -63,7 +63,8 @@ async function main() {
   procs.push(spawn(PY, [path.join(ROOT, 'tests', 'mock_ai.py'), String(mockPort), 'test-key'], { stdio: 'ignore' }));
   procs.push(spawn(PY, [path.join(ROOT, 'server.py'), '--port', String(srvPort), '--no-browser'], {
     cwd: ROOT, env: { ...process.env, NOVELREADER_DATA: tmpDir, PYTHONIOENCODING: 'utf-8',
-      NOVELREADER_WIKISOURCE_API: `http://127.0.0.1:${mockPort}/ws_api`, NOVELREADER_GUTENBERG_BASE: `http://127.0.0.1:${mockPort}/gutenberg` }, stdio: 'ignore',
+      NOVELREADER_WIKISOURCE_API: `http://127.0.0.1:${mockPort}/ws_api`, NOVELREADER_GUTENBERG_BASE: `http://127.0.0.1:${mockPort}/gutenberg`,
+      NOVELREADER_RELEASES_API: `http://127.0.0.1:${mockPort}/github/releases/latest` }, stdio: 'ignore',
   }));
   let st = null;
   for (let i = 0; i < 80; i++) {
@@ -199,6 +200,16 @@ async function main() {
     await shot('02d-settings-exam.png');
     await ev(`document.querySelector('.exam-opt[data-exam="cet4"]').click()`);
     await sleep(400);
+
+    // 4.5) 设置 → 关于：版本号 + 检查更新（GitHub 最新 Release）
+    await ev(`location.hash = '#/settings/about'`);
+    await waitFor(`!!document.querySelector('#btn-check-update') && !!document.querySelector('#app-version')`, 6000, 'about page');
+    check(`关于页：版本号 v${await ev(`document.querySelector('#app-version').textContent.replace(/^v/, '')`)} + 检查更新按钮`, await ev(`/^v\\d+\\.\\d+\\.\\d+$/.test(document.querySelector('#app-version').textContent) && document.querySelector('#btn-check-update').textContent.includes('检查更新')`));
+    await ev(`document.querySelector('#btn-check-update').click()`);
+    await waitFor(`!!document.querySelector('.update-box.new')`, 8000, 'update found');
+    const upd = await ev(`({ text: document.querySelector('.update-box.new').innerText, links: [...document.querySelectorAll('.update-box.new a')].map((a) => ({ href: a.href, target: a.target })) })`);
+    check('检查更新：发现新版本 v9.9.9，给出安装包下载和发布页链接', upd.text.includes('发现新版本') && upd.text.includes('v9.9.9') && upd.text.includes('更新说明') && upd.links.some((l) => l.href.includes('Setup-9.9.9.exe') && l.target === '_blank') && upd.links.some((l) => l.href.includes('/releases/tag/v9.9.9')), JSON.stringify(upd).slice(0, 220));
+    await shot('02f-settings-about-update.png');
 
     // 5) 导入用户的 md 小说（5 章）
     const novelDir = 'D:/Workspace/xiaoshuo/我在洪荒造系统';

@@ -128,6 +128,7 @@ async function main() {
     await ev(`location.hash = '#/settings/about'`);
     await waitFor(`!!document.querySelector('.settings-content') && document.body.innerText.includes('关于 小说精读器')`, 5000, 'about');
     check('关于页显示运行方式为桌面客户端 + 词典来源链接', await ev(`document.body.innerText.includes('桌面客户端') && !!document.querySelector('a[href*="skywind3000/ECDICT"]')`));
+    check('关于页有版本号与「检查更新」按钮', await ev(`/^v\\d+\\.\\d+\\.\\d+$/.test(document.querySelector('#app-version').textContent) && !!document.querySelector('#btn-check-update')`));
     await shot('e03b-desktop-settings-about.png');
 
     await ev(`location.hash = '#/settings/storage'`);

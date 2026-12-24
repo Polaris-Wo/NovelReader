@@ -109,6 +109,7 @@ const S = {
   readTimer: null,
   tts: { playing: false, token: 0 },
   isFullscreen: false,
+  updateInfo: null,
 };
 const R = {              // 阅读器状态
   bookId: null, idx: -1, meta: null, chapter: null, popup: null,
@@ -2165,6 +2166,7 @@ function closeReview() {
 async function showSettings(tab) {
   S.view = 'settings';
   S.settingsTab = SETTING_TABS.some((t) => t.key === tab) ? tab : 'ai';
+  if (S.settingsTab !== 'about') S.updateInfo = null;
   updateNav();
   hidePopup();
   closeReview();
@@ -2522,24 +2524,63 @@ function storageTabHtml(st) {
 
 function aboutTabHtml(st) {
   const runtime = window.novelDesktop ? `桌面客户端 · Electron ${esc(window.novelDesktop.version || '')}` : '浏览器网页版';
+  const cur = st.app_version || '';
+  const up = S.updateInfo;
+  let upHtml = '';
+  if (up && up.state === 'checking') {
+    upHtml = '<div class="update-box checking"><span class="spinner tiny"></span> 正在检查更新…</div>';
+  } else if (up && up.state === 'result') {
+    const d = up.data || {};
+    if (!d.ok) {
+      upHtml = `<div class="update-box err">检查更新失败：${esc(d.error || '未知错误')}<br><a class="link" href="${escAttr(d.releases_url || 'https://github.com/Polaris-Wo/NovelReader/releases')}" target="_blank" rel="noopener">打开 Releases 页面手动查看 ${ic('external')}</a></div>`;
+    } else if (d.has_update) {
+      const notes = String(d.notes || '').trim();
+      upHtml = `<div class="update-box new">
+        <div class="ub-title">发现新版本 <b>v${esc(d.latest)}</b> <span class="muted">（当前 v${esc(d.current)}）</span></div>
+        ${notes ? `<div class="ub-notes">${esc(notes)}</div>` : ''}
+        <div class="row">
+          ${d.asset && d.asset.url ? `<a class="btn small primary" href="${escAttr(d.asset.url)}" target="_blank" rel="noopener">下载安装包 ${ic('external')}</a>` : ''}
+          <a class="btn small" href="${escAttr(d.html_url || d.releases_url)}" target="_blank" rel="noopener">打开发布页 ${ic('external')}</a>
+        </div>
+        <div class="hint" style="margin-top:8px">下载后直接运行安装包即可原地更新：只替换程序，书库和设置都保留。</div>
+      </div>`;
+    } else {
+      upHtml = `<div class="update-box ok">✓ 已是最新版本（v${esc(d.current || cur)}）</div>`;
+    }
+  }
   return `<section class="card">
     <h2>关于 小说精读器</h2>
     <dl class="kv">
-      <dt>版本</dt><dd>v1.2.2</dd>
+      <dt>版本</dt><dd><span id="app-version">v${esc(cur)}</span> <button class="btn small" data-act="check-update" id="btn-check-update" style="margin-left:6px" ${up && up.state === 'checking' ? 'disabled' : ''}>${up && up.state === 'checking' ? '检查中…' : '检查更新'}</button></dd>
       <dt>运行方式</dt><dd>${runtime}</dd>
+      <dt>项目主页</dt><dd><a class="link" href="https://github.com/Polaris-Wo/NovelReader" target="_blank" rel="noopener">github.com/Polaris-Wo/NovelReader ${ic('external')}</a></dd>
       <dt>本地词典</dt><dd>ECDICT · ${st.dict_count} 词条（含中文释义、英文释义、音标、考纲标签、词频、词形变化；MIT 协议）
         <a class="link" href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noopener">github.com/skywind3000/ECDICT ${ic('external')}</a></dd>
       <dt>数据目录</dt><dd>${esc(st.data_dir)}</dd>
     </dl>
+    ${upHtml}
     <p class="hint">看小说学英语：导入或粘贴中文小说 → AI 按考纲难度翻成英文 → 点词查中英释义、拖选看 AI 解析、超纲词带中文注释、生词本 + 点词统计。</p>
   </section>
   <section class="card">
     <h2>快捷键</h2>
     <dl class="kv">
       <dt>← / →</dt><dd>上一章 / 下一章</dd>
-      <dt>Esc</dt><dd>关闭弹窗、退出复习</dd>
+      <dt>F11</dt><dd>全屏阅读 / 退出全屏</dd>
+      <dt>Esc</dt><dd>关闭弹窗、退出复习、退出全屏</dd>
     </dl>
   </section>`;
+}
+
+async function checkUpdate() {
+  S.updateInfo = { state: 'checking' };
+  if (S.view === 'settings' && S.settingsTab === 'about') renderSettings();
+  try {
+    const d = await api('/api/check_update');
+    S.updateInfo = { state: 'result', data: d };
+  } catch (e) {
+    S.updateInfo = { state: 'result', data: { ok: false, error: e.message, current: S.state && S.state.app_version, releases_url: 'https://github.com/Polaris-Wo/NovelReader/releases' } };
+  }
+  if (S.view === 'settings' && S.settingsTab === 'about') renderSettings();
 }
 
 async function changeStorage() {
@@ -2742,6 +2783,7 @@ document.addEventListener('click', async (e) => {
     else if (act === 'storage-change') changeStorage();
     else if (act === 'storage-open') openStorageFolder();
     else if (act === 'add-book') openAddMenu();
+    else if (act === 'check-update') checkUpdate();
     else if (act === 'online-add') addOnlineBook(actEl);
     else if (act === 'stats-expand') { S.statsExpand = !S.statsExpand; renderHome(); }
     else if (act === 'focus-online-search') { const el = $('#online-search'); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => el.focus(), 250); } }

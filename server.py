@@ -26,6 +26,10 @@ import dict_service
 import importer
 import online
 
+APP_VERSION = "1.2.3"   # 与 package.json / installer.iss 保持一致
+RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
+RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("NOVELREADER_DATA") or os.path.join(ROOT, "data")
 BOOKS_DIR = os.path.join(DATA_DIR, "books")
@@ -848,7 +852,47 @@ class Handler(BaseHTTPRequestHandler):
                 "active_job": job,
                 "dict_count": DICT.count() if DICT else 0,
                 "data_dir": DATA_DIR,
+                "app_version": APP_VERSION,
             })
+
+        if path == "/api/check_update":
+            cur = APP_VERSION
+
+            def _ver_tuple(v):
+                return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:4]) or (0,)
+
+            try:
+                req = urllib.request.Request(RELEASES_API, headers={
+                    "User-Agent": "NovelReader/" + cur,
+                    "Accept": "application/vnd.github+json",
+                })
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8", "replace"))
+                tag = str(data.get("tag_name") or "").strip()
+                latest = tag.lstrip("vV")
+                if not latest:
+                    raise ValueError("发布信息里没有版本号")
+                has_update = _ver_tuple(latest) > _ver_tuple(cur)
+                asset = None
+                for a in data.get("assets") or []:
+                    if not isinstance(a, dict) or not a.get("name"):
+                        continue
+                    cand = {"name": str(a.get("name")), "url": str(a.get("browser_download_url") or ""), "size": int(a.get("size") or 0)}
+                    if asset is None or (cand["name"].startswith("NovelReader-Setup") and not asset["name"].startswith("NovelReader-Setup")):
+                        asset = cand
+                return self.json_out({
+                    "ok": True, "current": cur, "latest": latest, "has_update": has_update,
+                    "name": data.get("name") or tag, "html_url": data.get("html_url") or RELEASES_PAGE,
+                    "releases_url": RELEASES_PAGE, "notes": str(data.get("body") or "")[:4000],
+                    "published_at": data.get("published_at") or "", "asset": asset,
+                })
+            except urllib.error.HTTPError as e:
+                extra = "（仓库还没有发布版本）" if e.code == 404 else ""
+                return self.json_out({"ok": False, "current": cur, "releases_url": RELEASES_PAGE,
+                                      "error": f"GitHub 返回 HTTP {e.code}{extra}"})
+            except Exception as e:  # noqa: BLE001
+                return self.json_out({"ok": False, "current": cur, "releases_url": RELEASES_PAGE,
+                                      "error": str(e) or "连不上 GitHub"})
 
         if path == "/api/vocab":
             with LOCK:

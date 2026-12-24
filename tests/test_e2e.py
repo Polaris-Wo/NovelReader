@@ -155,6 +155,13 @@ class WebPage(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        if u.path == "/github/releases/latest":
+            payload = {"tag_name": "v9.9.9", "name": "v9.9.9",
+                       "html_url": "https://github.com/Polaris-Wo/NovelReader/releases/tag/v9.9.9",
+                       "body": "更新说明：测试新版本\n- 新功能 A\n- 修复 B", "published_at": "2026-12-24T00:00:00Z",
+                       "assets": [{"name": "NovelReader-Setup-9.9.9.exe", "size": 123456,
+                                   "browser_download_url": "https://github.com/Polaris-Wo/NovelReader/releases/download/v9.9.9/NovelReader-Setup-9.9.9.exe"}]}
+            return self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
         if u.path == "/ws_api":
             return self._ws(q)
         if u.path.startswith("/gutenberg/"):
@@ -202,7 +209,8 @@ def run():
     threading.Thread(target=web.serve_forever, daemon=True).start()
     env = dict(os.environ, NOVELREADER_DATA=tmp, PYTHONIOENCODING="utf-8",
                NOVELREADER_WIKISOURCE_API=f"http://127.0.0.1:{web_port}/ws_api",
-               NOVELREADER_GUTENBERG_BASE=f"http://127.0.0.1:{web_port}/gutenberg")
+               NOVELREADER_GUTENBERG_BASE=f"http://127.0.0.1:{web_port}/gutenberg",
+               NOVELREADER_RELEASES_API=f"http://127.0.0.1:{web_port}/github/releases/latest")
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--port", str(srv_port), "--no-browser"],
                             cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{srv_port}"
@@ -232,6 +240,7 @@ def run():
         check(st["dict_count"] > 300000, "dict loaded")
         check(st["books"] == [], "no books")
 
+        check(isinstance(st.get("app_version"), str) and len(st["app_version"].split(".")) == 3, f"app_version in state: {st.get('app_version')}")
         print("== 静态文件 ==")
         html = call("/", raw=True)
         check("小说精读器" in html and "/app.js" in html, "index served")
@@ -398,6 +407,12 @@ def run():
             except urllib.error.HTTPError as e:
                 body = e.read().decode("utf-8", "ignore")
                 check(e.code == 400 and kw in body, f"import_url {bad_url} -> {e.code} {body[:60]}")
+
+        print("== 检查更新 ==")
+        r = call("/api/check_update")
+        check(r["ok"] is True and r["current"] == st["app_version"] and r["latest"] == "9.9.9" and r["has_update"] is True, f"check_update: { {k: r.get(k) for k in ('ok', 'current', 'latest', 'has_update')} }")
+        check(r["asset"] and r["asset"]["name"] == "NovelReader-Setup-9.9.9.exe" and "Setup-9.9.9.exe" in r["asset"]["url"], f"check_update asset: {r.get('asset')}")
+        check("更新说明" in r["notes"] and "releases/tag/v9.9.9" in r["html_url"] and r["releases_url"].endswith("/NovelReader/releases"), f"check_update notes/urls: {r['html_url']}")
 
         print("== 词典 / AI 讲解 ==")
 

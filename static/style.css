@@ -854,3 +854,12 @@ body.fs .reader { padding: 8px 14px 12px 10px; }
 .ao-arrow { color: var(--text-3); width: 16px; height: 16px; flex: none; }
 .ao-arrow svg { width: 100%; height: 100%; }
 .empty-shelf .btn { margin-top: 12px; }
+
+/* ============ v1.2.3：检查更新 ============ */
+.update-box { margin-top: 12px; padding: 12px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.65; border: 1px solid var(--border); background: var(--surface-2); }
+.update-box.checking { color: var(--text-2); display: flex; align-items: center; gap: 8px; }
+.update-box.ok { background: var(--green-soft); color: var(--green); border-color: transparent; font-weight: 600; }
+.update-box.err { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+.update-box.new { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.update-box.new .ub-title { font-size: 14.5px; font-weight: 700; }
+.update-box.new .ub-notes { margin: 8px 0 10px; white-space: pre-wrap; font-size: 12.5px; color: var(--text-2); max-height: 170px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
