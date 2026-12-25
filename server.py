@@ -26,7 +26,7 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.2.6"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.2.7"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 

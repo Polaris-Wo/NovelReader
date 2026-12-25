@@ -1,7 +1,7 @@
 {
   "name": "novelreader",
   "productName": "NovelReader",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "小说精读器 · 看小说学英语",
   "main": "main.js",
   "private": true,
