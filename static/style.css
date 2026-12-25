@@ -866,3 +866,105 @@ body.fs .reader { padding: 8px 14px 12px 10px; }
 .update-box.new { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .update-box.new .ub-title { font-size: 14.5px; font-weight: 700; }
 .update-box.new .ub-notes { margin: 8px 0 10px; white-space: pre-wrap; font-size: 12.5px; color: var(--text-2); max-height: 170px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+
+/* ============ v1.2.6 新增：词组查询 / 弹窗内可点词 / 本句释义标记 ============ */
+.tr-line.hit { background: var(--gold-soft); border-radius: 8px; padding: 1px 7px; margin: 0 -7px; }
+.tr-hit {
+  flex: none; margin-left: auto; font-size: 10.5px; font-weight: 700; color: var(--gold);
+  background: color-mix(in srgb, var(--surface) 55%, transparent); border-radius: 5px; padding: 0 5px; line-height: 1.65;
+}
+.pop-phrases { margin-top: 11px; }
+.phrase-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.phrase-chip {
+  display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 5px 10px;
+  border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+  font-size: 13px; cursor: pointer; text-align: left; transition: background .12s, border-color .12s;
+}
+.phrase-chip:hover { background: var(--surface-3); border-color: var(--accent); }
+.pc-word { font-family: var(--serif); font-weight: 700; white-space: nowrap; }
+.pc-tr { color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 215px; }
+.ctx-en .w.hl, .pop-def-line .w.hl { background: var(--gold-soft); color: var(--text); border-radius: 4px; padding: 0 2px; }
+#word-pop .w { cursor: pointer; border-radius: 4px; transition: background .1s; }
+#word-pop .w:hover { background: var(--surface-3); }
+.pop-def-body { white-space: normal; }
+.pop-def-line { line-height: 1.65; }
+.pop-def-line .w { border-bottom: 1px dotted transparent; }
+.pop-def-line .w:hover { border-bottom-color: var(--border-strong); }
+.sel-chip { padding: 0 4px; gap: 2px; }
+.sel-chip .sel-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border: none; border-radius: 999px;
+  background: transparent; color: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.sel-chip .sel-btn:hover { background: rgba(255, 255, 255, .16); }
+[data-theme="dark"] .sel-chip .sel-btn:hover { background: rgba(15, 23, 42, .08); }
+.sel-chip .sel-btn[hidden], .sel-chip .sel-sep[hidden] { display: none; }
+.sel-chip .sel-sep { width: 1px; height: 14px; background: currentColor; opacity: .25; }
+
+/* ============ v1.3 新增：外观设置 / 超纲词策略 / 读书笔记 ============ */
+.theme-grid .exam-opt b { display: inline-flex; align-items: center; gap: 6px; }
+.ch-clean-btn { margin-left: 8px; height: 24px; padding: 0 10px; font-size: 12px; }
+.warn-list { margin: 8px 0; padding-left: 20px; font-size: 13.5px; line-height: 1.85; color: var(--text-2); }
+.notes-tools { display: flex; gap: 10px; margin: 0 0 14px; flex-wrap: wrap; }
+.notes-search { flex: 1; min-width: 200px; height: 38px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font-size: 13.5px; }
+.notes-select { height: 38px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font-size: 13.5px; max-width: 260px; }
+.note-list, .booknote-list { display: flex; flex-direction: column; gap: 12px; }
+.note-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px 18px; box-shadow: var(--shadow-sm); }
+.nc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.nc-book { font-size: 12.5px; color: var(--text-2); font-weight: 600; }
+.nc-actions { display: inline-flex; align-items: center; gap: 6px; }
+.nc-quote { margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 0 10px 10px 0; font-family: var(--serif); font-size: 14.5px; line-height: 1.65; }
+.nc-quote-zh { margin-top: 4px; font-family: var(--sans); font-size: 12.5px; color: var(--text-2); }
+.note-src { font-size: 12.5px; color: var(--text-2); margin-bottom: 6px; }
+.note-area { min-height: 170px; font-size: 14px; line-height: 1.7; }
+.note-preview { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: 12px; background: var(--surface-2); max-height: 220px; overflow: auto; }
+.md-body { margin-top: 10px; font-size: 14px; line-height: 1.75; color: var(--text); }
+.md-body .md-h { margin: 10px 0 4px; font-size: 15.5px; }
+.md-body .md-p { margin: 0 0 6px; }
+.md-body .md-quote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
+.md-body .md-list { margin: 4px 0 6px; padding-left: 22px; }
+.md-body .md-code { background: var(--surface-3); border-radius: 8px; padding: 8px 10px; overflow: auto; font-size: 12.5px; }
+.md-body code { background: var(--surface-3); border-radius: 4px; padding: 1px 4px; font-size: .92em; }
+.md-body a { color: var(--accent); }
+.md-body .md-hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+
+
+/* ============ 阅读偏好设置 / 复习提示 ============ */
+.pref-list { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; }
+.pref-row { display: flex; align-items: center; gap: 12px; font-size: 13.5px; flex-wrap: wrap; }
+.pref-row > label { width: 68px; flex: none; color: var(--text-2); font-weight: 600; }
+.pref-row input[type="range"] { flex: 1; min-width: 160px; max-width: 420px; accent-color: #6366f1; }
+.pref-val { flex: none; width: 48px; text-align: right; font-size: 12.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.pref-seg { flex: 1; max-width: 420px; }
+.pref-checks { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+.rv-prompt { margin-top: 16px; }
+.rv-hint { font-size: 12px; color: var(--text-3); letter-spacing: .04em; margin-bottom: 4px; }
+.rv-ctx-zh { font-family: var(--sans); font-size: 16px; line-height: 1.75; color: var(--text-2); }
+
+
+/* ============ 阅读偏好 / 超纲词策略卡片 / Aa 扩展 ============ */
+.policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.policy-opt {
+  display: flex; align-items: flex-start; gap: 12px; text-align: left; border: 1.5px solid var(--border);
+  background: var(--surface); border-radius: 14px; padding: 14px 16px; transition: all .15s; cursor: pointer;
+}
+.policy-opt:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.policy-opt.on { border-color: #818cf8; background: var(--accent-soft); box-shadow: 0 0 0 3px rgba(99, 102, 241, .1); }
+.po-radio { flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--border-strong); display: grid; place-items: center; background: var(--surface); }
+.policy-opt.on .po-radio { border-color: var(--accent); }
+.policy-opt.on .po-radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.po-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.po-main b { font-size: 14.5px; color: var(--text); }
+.policy-opt.on .po-main b { color: var(--accent); }
+.po-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.55; }
+.rp-checks { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.rp-checks .chk { font-size: 12.5px; }
+.reader-pop .rp-row > label { width: 38px; }
+@media (max-width: 700px) { .policy-grid { grid-template-columns: 1fr; } }
+
+/* 阅读器 Aa 浮层：放得下模式与超纲词开关 */
+.reader-pop { width: 308px; }
+.reader-pop .rp-row > label { width: 44px; }
+
+
+/* 超纲词三档分段（设置→阅读偏好 & 阅读器 Aa 共用） */
+#pref-beyond button, #rp-beyond button { white-space: nowrap; }

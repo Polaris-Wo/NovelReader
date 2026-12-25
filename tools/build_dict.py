@@ -13,6 +13,31 @@ import time
 
 csv.field_size_limit(10 ** 9)
 WORD_RE = re.compile(r"^[A-Za-z][A-Za-z'\-]*$")
+# 词组（after all / in spite of / at the same time ...）：2–5 个英文词，单个空格分隔
+PHRASE_RE = re.compile(r"^[A-Za-z][A-Za-z'\-]*(?: [A-Za-z][A-Za-z'\-]*){1,4}$")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+# 全由冠词/代词/助动词组成的"词组"没有查询价值（如 he is / to be / would be），不入库
+_STOP_WORDS = set(
+    "a an the i you he she it we they me him her us them my your his its our their "
+    "this that these those there am is are was were be been being have has had "
+    "do does did will would shall should can could may might must to".split()
+)
+
+
+def _is_phrase(word: str) -> bool:
+    if " " not in word or not PHRASE_RE.match(word):
+        return False
+    if all(w in _STOP_WORDS for w in word.lower().split()):
+        return False
+    return True
+
+
+def _phrase_kept(translation: str) -> bool:
+    """词组只保留有中文释义、且至少有一行不是 [医]/[化]/[经] 这类专业标签的行。"""
+    if not CJK_RE.search(translation or ""):
+        return False
+    lines = [l.strip() for l in translation.replace("\\n", "\n").split("\n") if l.strip()]
+    return any(not re.match(r"^\[[^\]]+\]\s*", l) for l in lines)
 
 
 def main(csv_path: str, db_path: str) -> None:
@@ -37,11 +62,16 @@ def main(csv_path: str, db_path: str) -> None:
     with open(csv_path, encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             w = (row["word"] or "").strip()
-            if not w or not WORD_RE.match(w):
+            phrase = _is_phrase(w)
+            if not w or not (WORD_RE.match(w) or phrase):
                 continue
             tr = (row["translation"] or "").strip()
             tag = (row["tag"] or "").strip()
             exch = (row["exchange"] or "").strip()
+            if phrase:
+                if not _phrase_kept(tr):
+                    continue
+                tag, exch = "", ""
             if not (tr or tag or exch):
                 continue
             try:
@@ -62,7 +92,7 @@ def main(csv_path: str, db_path: str) -> None:
                 (w, (row["phonetic"] or "").strip(), tr, (row["definition"] or "").strip(), tag, frq, bnc, exch, collins, oxford),
             )
             rows += 1
-            if exch:
+            if exch and not phrase:
                 wl = w.lower()
                 for part in exch.split("/"):
                     if ":" not in part:

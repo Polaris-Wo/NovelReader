@@ -146,6 +146,11 @@ def test_ai_parse():
     msgs = ai.translation_messages("cet4", "书名", "第一章", "林峰=Lin Feng", None, [{"id": 0, "zh": "你好"}], True)
     check("四级" in msgs[0]["content"], "prompt has exam")
     check("Lin Feng" in msgs[1]["content"] and '"zh": "你好"' in msgs[1]["content"], "prompt has glossary & payload")
+    msgs = ai.rewrite_messages("cet4", "书名", "第一章", "林峰=Lin Feng",
+                               [{"id": 0, "zh": "他拿着旧日志。", "en": "He held the old logbook.", "beyond": ["logbook"]}])
+    check("四级" in msgs[0]["content"] and "对照中文原文" in msgs[0]["content"] and "只替换" in msgs[0]["content"], "rewrite prompt exam rules")
+    check('"zh": "他拿着旧日志。"' in msgs[1]["content"] and '"en": "He held the old logbook."' in msgs[1]["content"]
+          and '"beyond_words": ["logbook"]' in msgs[1]["content"] and "林峰=Lin Feng" in msgs[1]["content"], "rewrite payload has zh+en+beyond")
     check("id" in msgs[0]["content"] and "JSON" in msgs[0]["content"], "prompt asks JSON")
 
 
@@ -169,6 +174,24 @@ def test_dict():
     check("\n" in g["definition"] and "\\n" not in g["definition"], "multi-line definition normalized")
     r = d.lookup("zzzznotaword", "cet4")
     check(r["found"] is False and r["level"] == "unknown", "unknown word")
+    r = d.lookup("after all", "cet4")
+    check(r["found"] and r.get("phrase") and r["level"] == "phrase" and "毕竟" in r["translation"], f"phrase after all: {r}")
+    r = d.lookup("After  All", "cet4")
+    check(r["found"] and r.get("phrase") and r["word"] == "after all", "phrase normalized spaces/case")
+    r = d.lookup("he is", "cet4")
+    check(r["found"] is False, "stop-word-only phrase not in dict")
+    for w in ("was", "were", "couldn't", "didn't", "don't", "wasn't", "isn't", "won't", "can't", "it's"):
+        r = d.lookup(w, "cet4")
+        check(r["level"] != "beyond" and r["level"] != "unknown", f"inflection/contraction not beyond: {w} got {r['level']}")
+    check(d.lookup("was", "cet4")["lemma"] == "be", "was lemma be")
+    check("不能" in d.lookup("couldn't", "cet4")["translation"], "couldn't keeps its own meaning")
+    # 超纲词扫描：人名/专有名词与术语表词不算超纲
+    import server as srv
+    srv.DICT = d
+    words = srv.find_beyond_words("Lin Feng held the old logbook and whispered reluctantly.", "cet4", "")
+    check(words == ["logbook", "reluctantly"], f"beyond scan skips proper names: {words}")
+    words = srv.find_beyond_words("Lin Feng held the old logbook and whispered reluctantly.", "cet4", "林峰=Lin Feng\n日志=logbook")
+    check(words == ["reluctantly"], f"beyond scan skips glossary terms: {words}")
     check(dict_service.make_gloss("n. 苹果, 家伙\n[医] 苹果") == "苹果；家伙", "gloss pos strip")
     check(len(dict_service.public_exams()) == 6, "6 exams")
 

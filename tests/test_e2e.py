@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASS = 0
 FAIL = 0
-MOCK_CALLS = {"translate": 0, "chat": 0, "auth_ok": 0, "auth_bad": 0}
+MOCK_CALLS = {"translate": 0, "rewrite": 0, "rewrite_zh": False, "chat": 0, "auth_ok": 0, "auth_bad": 0}
 
 
 def check(cond, name):
@@ -82,6 +82,19 @@ class MockAI(BaseHTTPRequestHandler):
                 return self._json(500, {"error": {"message": "mock overloaded"}})
             out = [{"id": p["id"], "en": "EN[" + p["zh"] + "] They walked reluctantly."} for p in paras if "BAD" not in p["zh"]]
             content = json.dumps({"title_en": "Mock " + payload["chapter_title"], "paragraphs": out}, ensure_ascii=False)
+        elif "英文分级读物编辑" in sys_msg:
+            MOCK_CALLS["rewrite"] += 1
+            js = user_msg[user_msg.index("```json") + 7: user_msg.rindex("```")].strip()
+            payload = json.loads(js)
+            paras = payload.get("paragraphs") or []
+            if paras and all(p.get("zh") for p in paras):
+                MOCK_CALLS["rewrite_zh"] = True
+            out = []
+            for p in paras:
+                en = p.get("en") or ""
+                en = en.replace("reluctantly", "unwillingly").replace("logbook", "diary")
+                out.append({"id": p["id"], "en": en})
+            content = json.dumps({"paragraphs": out}, ensure_ascii=False)
         elif "只回复两个字母" in user_msg:
             MOCK_CALLS["chat"] += 1
             content = "OK"
@@ -423,6 +436,11 @@ def run():
         check(w["went"]["lemma"] == "go" and w["went"]["level"] == "in", "went lemma")
         check(w["abandon"]["level"] == "in" and w["abandon"]["target"] is False, "abandon in")
         check(w["qxzzv"]["found"] is False, "qxzzv unknown")
+        r = call("/api/dict", {"words": ["after all", "in fact", "he is"], "exam": "cet4"})
+        pw = r["words"]
+        check(pw["after all"]["found"] and pw["after all"].get("phrase") and "毕竟" in pw["after all"]["translation"], f"phrase dict: {pw.get('after all')}")
+        check(pw["in fact"]["found"] and pw["in fact"].get("phrase"), "phrase in fact")
+        check(pw["he is"]["found"] is False, "junk phrase skipped")
         r = call("/api/dict", {"words": ["abandon"], "exam": "gk"})
         check(r["words"]["abandon"]["target"] is True, "abandon target for gk")
         r = call("/api/explain", {"kind": "word", "word": "reluctantly", "sentence": "They walked reluctantly.", "exam": "cet4"})
@@ -544,6 +562,69 @@ def run():
         check(len(v["words"]) == 1 and v["words"][0]["word"] == "reluctantly", "vocab list")
         r = call("/api/vocab", {"action": "delete", "word": "reluctantly"})
         check(r["ok"] and r["count"] == 0, "vocab delete")
+
+        print("== 超纲词处理 ==")
+        r = call("/api/config", {"beyond_policy": "disallow"})
+        check(r["config"]["beyond_policy"] == "disallow", f"config beyond_policy disallow: {r['config'].get('beyond_policy')}")
+        ch2_before = call(f"/api/book/{bid}/chapter/2")
+        check("reluctantly" in ch2_before["en"][0], f"before cleanup: {ch2_before['en']}")
+        r = call(f"/api/book/{bid}/translate", {"mode": "cleanup", "chapters": [2]})
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            job = call(f"/api/book/{bid}/job")["job"]
+            if job["status"] != "running":
+                break
+            time.sleep(0.3)
+        ch2 = call(f"/api/book/{bid}/chapter/2")
+        check(job["status"] == "done" and job.get("cleanup_only") and "超纲词清理" in job["message"] and job.get("cleaned_paragraphs", 0) >= 1,
+              f"cleanup job: {job['status']} {job['message']} cleaned={job.get('cleaned_paragraphs')}")
+        check("unwillingly" in ch2["en"][0] and "reluctantly" not in ch2["en"][0], f"beyond word replaced: {ch2['en']}")
+        check(MOCK_CALLS["rewrite"] >= 1 and MOCK_CALLS["rewrite_zh"], f"rewrite called with zh source: {MOCK_CALLS}")
+        # 每本书单独设为「允许」：强行重译后不应自动清理
+        call(f"/api/book/{bid}/update", {"beyond_policy": "allow"})
+        bk = call(f"/api/book/{bid}")
+        check(bk["book"]["beyond_policy"] == "allow", f"book beyond override: {bk['book'].get('beyond_policy')}")
+        call(f"/api/book/{bid}/translate", {"mode": "list", "chapters": [2], "force": True})
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            job = call(f"/api/book/{bid}/job")["job"]
+            if job["status"] != "running":
+                break
+            time.sleep(0.3)
+        ch2 = call(f"/api/book/{bid}/chapter/2")
+        check(job["status"] == "done" and "reluctantly" in ch2["en"][0], f"book override allow skips cleanup: {ch2['en']}")
+        # 全局设为不允许 + 书籍跟随全局 → 翻译后自动清理
+        call(f"/api/book/{bid}/update", {"beyond_policy": ""})
+        r = call(f"/api/book/{bid}/translate", {"mode": "list", "chapters": [2], "force": True})
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            job = call(f"/api/book/{bid}/job")["job"]
+            if job["status"] != "running":
+                break
+            time.sleep(0.3)
+        ch2 = call(f"/api/book/{bid}/chapter/2")
+        check(job["status"] == "done" and "unwillingly" in ch2["en"][0] and "reluctantly" not in ch2["en"][0] and "超纲词清理" in job["message"],
+              f"auto cleanup after translation: {job['message']} / {ch2['en']}")
+        call("/api/config", {"beyond_policy": "allow"})
+
+        print("== 读书笔记 ==")
+        r = call("/api/notes", {"action": "add", "book_id": bid, "book_title": "测试小说", "chapter": 1, "chapter_title": "第二章 继续",
+                                "para": 1, "quote_en": "They walked reluctantly.", "quote_zh": "我准备好了。", "note": "**重点**\n\n- 记一下"})
+        nid = r["item"]["id"]
+        check(r["ok"] and nid.startswith("n") and r["item"]["quote_en"] == "They walked reluctantly.", f"note add: {r.get('item')}")
+        r = call("/api/notes", {"action": "update", "id": nid, "note": "# 更新后的笔记"})
+        check(r["ok"] and r["item"]["note"] == "# 更新后的笔记", "note update")
+        r = call("/api/notes", {"action": "save_book", "book_id": bid, "book_title": "测试小说", "content": "# 书评\n\n**很好**"})
+        check(r["ok"] and "**很好**" in r["book_note"]["content"], "book note save")
+        r = call("/api/notes")
+        check(any(x["id"] == nid and x["note"] == "# 更新后的笔记" for x in r["items"])
+              and any(x["book_id"] == bid and "**很好**" in x["content"] for x in r["book_notes"])
+              and any(b["id"] == bid for b in r["books"]), f"notes list: {r}")
+        check(os.path.exists(os.path.join(tmp, "notes.json")), "notes file on disk")
+        r = call("/api/notes", {"action": "delete", "id": nid})
+        check(r["ok"] and len(call("/api/notes")["items"]) == 0, "note delete")
+        r = call("/api/notes", {"action": "delete_book", "book_id": bid})
+        check(r["ok"] and len(call("/api/notes")["book_notes"]) == 0, "book note delete")
 
         print("== 进度 / 设置 / 持久化 ==")
         call(f"/api/book/{bid}/progress", {"chapter": 1, "scroll": 0.42})

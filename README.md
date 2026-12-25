@@ -63,7 +63,7 @@
 
 推荐使用标准安装程序（带向导、桌面快捷方式、卸载项）：
 
-1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.5.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
+1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.6.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
 2. 向导里选「上级文件夹」（默认 `D:\Software\Tools`，可点浏览修改）——安装程序会在里面创建 `NovelReader` 文件夹：
 
 ```
@@ -76,7 +76,7 @@ D:\Software\Tools\
 - 自动创建桌面快捷方式「小说精读器」；在 Windows「设置 → 应用」里可以卸载（卸载只删 `app`，**保留 `data`**）
 - 安装时会把 `%APPDATA%\NovelReader\data` 里已有的书库、生词本、统计、设置复制到新的 `data`（旧位置保留作备份）
 - **更新 / 重装**：再运行一次安装程序即可——会自动识别上次的安装位置并默认沿用，只替换 `app`，`data` 里的书和生词不动；程序正在运行时会提示先关闭
-- 静默安装（脚本用）：`NovelReader-Setup-1.2.5.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
+- 静默安装（脚本用）：`NovelReader-Setup-1.2.6.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
 
 **免安装方式**：克隆本仓库后运行根目录的 `启动.bat`（优先启动 `dist\NovelReader-win32-x64\NovelReader.exe`，否则用开发版 Electron）。这种方式数据在 `%APPDATA%\NovelReader\data`。
 
@@ -110,25 +110,42 @@ D:\Software\Tools\
 - 目录显示每章 未译 / 部分 / 已译 / 下载中；超纲词注释、字号可在工具栏调整
 - 英文模式下段落左侧悬停出现「译」按钮显示该段中文原文
 - 点弹窗里的「陌生 / 模糊 / 掌握」→ 单词进生词本，正文里留下黄 / 橙 / 绿高亮
+- 拖选文字后的浮动条可「记笔记」：摘录原文（中英文都支持）并写想法，支持 Markdown 预览
+- **词组查询**：点单词时弹窗会列出包含它的常见词组（如 after → After all），点一下查看词组释义；拖选多个词后也能点「查词组」
+- **弹窗里继续查词**：弹窗的「原句」和「英英释义」里的英文单词都可以直接点开查
+- **本句释义标记**：一个词有多个词性/意思时，会按它在句中的位置（如 could not **abandon** → 动词义）给最符合本句的一行标上「本句」（规则推测，不调用 AI）
+
+### 读书笔记
+
+左侧导航「书库」和「生词本」之间的**读书笔记**页：
+
+- **摘录笔记**：阅读时拖选文字 → 点「记笔记」，保存英文原句 / 中文原文、章节位置和想法；列表支持搜索、按书筛选、编辑、删除，点「回到原文」跳回对应章节段落并高亮
+- **书评笔记**：每本书一篇总的 Markdown 笔记，可写读后感、人物、结构等
+- 笔记内容支持 Markdown（标题、粗体/斜体、列表、引用、代码、链接、代码块）
 
 ### 设置
 
 - **模型服务**：服务卡片列表（测试 / 设为默认 / 编辑 / 删除）+ 表单；API 密钥只保存在本机
-- **考纲**：默认考纲 + 超纲词 / 目标词 / 生词高亮的图例
+- **考纲**：默认考纲 + 超纲词 / 目标词 / 生词高亮的图例 + **超纲词处理**（允许 / 不允许两档）
+  - **允许超纲词**：照常翻译，阅读时标出超纲词，不额外调用 AI
+  - **不允许超纲词**：翻译完成后自动让 AI 对照中文原文重写含超纲词的段落，尽量替换成考纲内表达；选择时会弹出提示（额外 AI 调用费用、英文可能重复/平铺、可能损失原文语气）。人名、地名、术语表专有名词固定不替换；每本书可在「翻译设置」里单独覆盖；已译章节可在标题旁点「清理超纲词」手动清理
+- **阅读偏好**：单独一页设置字号、行距、字体、版心、默认阅读模式、超纲词显示（标注 + 注释 / 仅标注 / 不标注）；阅读器里的「Aa」浮层也能直接调这些
+- **外观**：主题设置（日间 / 夜间 / 跟随系统）
+- **复习**：卡片正面显示单词 + 音标 + 例句（例句过短或只剩标点时改用中文上下文提示），点「显示释义」查看中文释义，再评「不认识 / 模糊 / 认识」
 - **存储**：显示数据目录与占用空间；桌面版可「打开文件夹」「更改位置…」（把数据**复制**到新文件夹，旧位置保留作备份，随后自动重启后台服务）
 - **关于**：版本号 +「**检查更新**」（向 GitHub 查询最新 Release：有新版时显示版本说明和「下载安装包 / 打开发布页」链接，已是最新则提示；检查失败也会有提示和手动链接）、项目主页、词典来源、数据目录、快捷键
 
 ## 考纲难度是怎么做的
 
 - **翻译时**：把考纲词表范围写进系统提示词，要求模型优先用考纲内的常用词和句式
-- **阅读时**：用本地 ECDICT 词典（40 万词条，含词形还原，如 went → go）对照考纲标签、词频前 2500、牛津 3000 逐词检查：超出考纲且不属于高频基础词的标成**超纲词**并给出简短中文注释；考纲新增词汇标成**目标词**
+- **阅读时**：用本地 ECDICT 词典（40 万词条 + 约 6 万常用词组，含词形还原，如 went → go）对照考纲标签、词频前 2500、牛津 3000 逐词检查：超出考纲且不属于高频基础词的标成**超纲词**并给出简短中文注释；考纲新增词汇标成**目标词**
 - 提示词对模型是"软约束"，所以阅读端用词表逐词检查兜底——模型偶尔写出的超纲词会被自动标出来
 
 ## 数据与目录
 
 | 位置 | 内容 |
 |---|---|
-| `<安装位置>\NovelReader\data\`（安装版）或 `%APPDATA%\NovelReader\data\`（免安装版） | `books\*.json`（原文 + 译文 + 阅读进度）、`vocab.json`（生词本）、`stats.json`（点词与阅读时长统计）、`config.json`（模型服务与 API 密钥，明文存本机，请勿分享） |
+| `<安装位置>\NovelReader\data\`（安装版）或 `%APPDATA%\NovelReader\data\`（免安装版） | `books\*.json`（原文 + 译文 + 阅读进度）、`vocab.json`（生词本）、`notes.json`（读书笔记与每本书评）、`stats.json`（点词与阅读时长统计）、`config.json`（模型服务、考纲/超纲词设置与 API 密钥，明文存本机，请勿分享） |
 | `%APPDATA%\NovelReader\` | `window.json`（窗口位置）、`server.log`（后台服务日志）、`storage.json`（改过存储位置才有） |
 
 ## 项目结构
@@ -140,9 +157,9 @@ NovelReader/
 ├─ ai.py                     OpenAI 兼容接口调用：翻译 / 讲解提示词、模型列表同步
 ├─ importer.py               txt / md / epub 解析、网页正文提取
 ├─ online.py                 公版书库：维基文库（MediaWiki API）、Project Gutenberg（OPDS + 纯文本）
-├─ dict_service.py           词典查询 + 考纲难度判定
+├─ dict_service.py           词典查询 + 考纲难度判定（单字词 + 常用词组）
 ├─ static/                   前端单页应用（index.html / style.css / app.js，原生 JS 无构建）
-├─ data/dictionary.sqlite    ECDICT 词典（MIT，40 万词条；由 tools/build_dict.py 从 ecdict.csv 生成）
+├─ data/dictionary.sqlite    ECDICT 词典（MIT，40 万词条 + 约 6.4 万常用词组；由 tools/build_dict.py 从 ecdict.csv 生成）
 ├─ assets/                   应用图标（tools/make_icon.py 生成）
 ├─ installer.iss             Inno Setup 安装脚本（编译出 NovelReader-Setup-*.exe）
 ├─ tools/                    build_dict.py / make_icon.py / ChineseSimplified.isl
@@ -177,12 +194,13 @@ npx @electron/packager . NovelReader --platform=win32 --arch=x64 --icon=assets/i
 不需要额外测试框架，在项目根目录运行：
 
 ```bash
-python tests/test_core.py        # 46 项：导入解析、网页正文提取、Gutenberg 文本解析、提示词解析、词典难度与英文释义
-python tests/test_e2e.py         # 138 项：假 AI 接口 + 假维基文库/Gutenberg/GitHub + 真服务全流程（含追更追加/去重、检查更新）
+python tests/test_core.py        # 65 项：导入解析、网页正文提取、Gutenberg 文本解析、提示词解析、词典难度与英文释义、词组、超纲词扫描
+python tests/test_e2e.py         # 156 项：假 AI 接口 + 假维基文库/Gutenberg/GitHub + 真服务全流程（含追更追加/去重、检查更新、超纲词清理、读书笔记）
                                  #   （模型服务/同步模型/按书选择/翻译/失败重试/书库搜索/网页链接导入/公版书库下载/
                                  #    英文原版/阅读时长/词频排行/词典/统计/粘贴导入/存储/重启持久化）
-node tests/ui_check.mjs          # 71 项：无头 Edge 实际操作界面（首页总览与统计/公版书库搜索加入/英文原版精读/追更追加/检查更新/
-                                 #   阅读器导航/全屏样式/模型服务/考纲/存储/翻译/点词/英英释义/阅读外观/朗读/进度条/复习/添加书籍菜单/书库搜索跳段/网页链接导入）
+node tests/ui_check.mjs          # 113 项：无头 Edge 实际操作界面（首页总览与统计/公版书库搜索加入/英文原版精读/追更追加/检查更新/
+                                 #   阅读器导航/全屏样式/模型服务/考纲与超纲词设置/外观主题/存储/翻译/点词/词组查询/弹窗内点词/本句释义标记/英英释义/
+                                 #   阅读外观/朗读/进度条/复习/读书笔记与 Markdown/超纲词清理/添加书籍菜单/书库搜索跳段/网页链接导入）
 node tests/electron_check.mjs    # 20 项：真实桌面窗口（外壳、桥接、标题栏、主题、设置子页、存储位置切换、导入、阅读器）
 NR_EXE="dist/NovelReader-win32-x64/NovelReader.exe" node tests/electron_check.mjs   # 测打包后的 exe
 ```

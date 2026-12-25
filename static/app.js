@@ -54,6 +54,8 @@ const PROVIDERS = [
 const SETTING_TABS = [
   { key: 'ai', name: '模型服务', icon: 'layers' },
   { key: 'exam', name: '考纲', icon: 'book' },
+  { key: 'reading', name: '阅读偏好', icon: 'bookmark' },
+  { key: 'appearance', name: '外观', icon: 'sun' },
   { key: 'storage', name: '存储', icon: 'folder' },
   { key: 'about', name: '关于', icon: 'info' },
 ];
@@ -80,7 +82,7 @@ function ic(name, size) {
 }
 
 const FAM_NAME = { new: '陌生', fuzzy: '模糊', known: '掌握' };
-const DEFAULT_PREFS = { theme: 'light', fontSize: 20, lineHeight: 1.95, fontFamily: 'serif', pageWidth: 'normal', mode: 'en', showGloss: true, tocOpen: true };
+const DEFAULT_PREFS = { theme: 'light', fontSize: 20, lineHeight: 1.95, fontFamily: 'serif', pageWidth: 'normal', mode: 'en', showGloss: true, markBeyond: true, tocOpen: true };
 
 function loadPrefs() {
   try { return Object.assign({}, DEFAULT_PREFS, JSON.parse(localStorage.getItem('nr_prefs') || '{}')); }
@@ -97,6 +99,13 @@ const S = {
   trackingBookId: null,
   pollTimer: null,
   selText: '',
+  selCtx: null,
+  selNote: null,
+  notes: null,
+  notesTab: 'excerpts',
+  notesQuery: '',
+  notesBookFilter: '',
+  noteDraft: null,
   homeTab: 'overview',
   stats: null,
   statsRange: 'all',
@@ -176,14 +185,18 @@ function savePrefs() {
   try { localStorage.setItem('nr_prefs', JSON.stringify(S.prefs)); } catch (e) { /* ignore */ }
   applyReaderVars();
 }
+const THEME_MQ = (window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null);
+function isDarkTheme() {
+  const t = S.prefs.theme || 'light';
+  return t === 'dark' || (t === 'system' && !!(THEME_MQ && THEME_MQ.matches));
+}
 function initTheme() {
-  const dark = S.prefs.theme === 'dark';
+  const dark = isDarkTheme();
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  const icEl = $('#theme-icon');
-  if (icEl) icEl.innerHTML = ic(dark ? 'sun' : 'moon');
-  const lb = $('#theme-label');
-  if (lb) lb.textContent = dark ? '日间' : '夜间';
   if (window.novelDesktop && window.novelDesktop.setTheme) window.novelDesktop.setTheme(dark ? 'dark' : 'light');
+}
+if (THEME_MQ && THEME_MQ.addEventListener) {
+  THEME_MQ.addEventListener('change', () => { if (S.prefs.theme === 'system') initTheme(); });
 }
 
 function setTitlebar(text) {
@@ -193,7 +206,7 @@ function setTitlebar(text) {
 
 function updateNav() {
   // 阅读器属于「书库」这一支：左上角保持高亮书库，而不是首页
-  const active = S.view === 'vocab' ? 'vocab' : S.view === 'settings' ? 'settings' : S.view === 'home' ? 'home' : 'library';
+  const active = S.view === 'vocab' ? 'vocab' : S.view === 'notes' ? 'notes' : S.view === 'settings' ? 'settings' : S.view === 'home' ? 'home' : 'library';
   $$('#rail [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === active));
 }
 
@@ -514,6 +527,14 @@ function openManageModal(bookId) {
             ${((S.state.config && S.state.config.services) || []).map((sv) => `<option value="${sv.id}" ${b.service_id === sv.id ? 'selected' : ''}>${esc(sv.name)} · ${esc(sv.model)}${sv.id === S.state.config.active_service ? '（默认）' : ''}</option>`).join('')}
           </select>
         </label>
+        <label class="field"><span>超纲词处理 <span class="sub">不选则跟随「设置 → 考纲」里的全局设置</span></span>
+          <select id="m-beyond">
+            <option value="" ${!b.beyond_policy ? 'selected' : ''}>跟随全局（${(((S.state.config || {}).beyond_policy === 'disallow') ? '不允许' : '允许')}超纲词）</option>
+            <option value="allow" ${b.beyond_policy === 'allow' ? 'selected' : ''}>允许超纲词（只标注，不重写）</option>
+            <option value="disallow" ${b.beyond_policy === 'disallow' ? 'selected' : ''}>不允许超纲词（翻译后让 AI 清理）</option>
+          </select>
+          <span class="sub" style="margin-top:4px;color:var(--amber)">不允许超纲词会额外消耗 AI 调用费用，替换后的英文可能变得重复、平铺，或损失一点原文语气。</span>
+        </label>
         <label class="field"><span>术语表（可选） <span class="sub">每行一个：中文=English</span></span>
           <textarea id="m-glossary" placeholder="例如：&#10;林峰=Lin Feng&#10;洪荒=the Primordial World&#10;系统=the System&#10;翻译时会带给你 AI，让全书人名、术语译法一致。">${esc(b.glossary || '')}</textarea>
         </label>`}
@@ -535,6 +556,7 @@ function openManageModal(bookId) {
     if (!orig) {
       payload.glossary = $('#m-glossary').value;
       payload.service_id = ($('#m-service') || {}).value || '';
+      payload.beyond_policy = ($('#m-beyond') || {}).value || '';
     }
     try {
       await api(`/api/book/${bookId}/update`, payload);
@@ -720,8 +742,11 @@ function showJobChip(job) {
   const chip = $('#job-chip');
   if (!chip || !job) return;
   chip.hidden = false;
-  const prog = job.total_batches ? ` ${job.done_batches}/${job.total_batches}` : '';
-  $('#job-chip-text').textContent = `翻译中${prog} · ${(job.message || '').replace(/^正在翻译：/, '')}`;
+  const cleanup = job.phase === 'cleanup' || job.cleanup_only;
+  const prog = cleanup
+    ? (job.cleanup_total ? ` ${job.cleanup_done || 0}/${job.cleanup_total}` : '')
+    : (job.total_batches ? ` ${job.done_batches}/${job.total_batches}` : '');
+  $('#job-chip-text').textContent = `${cleanup ? '清理超纲词中' : '翻译中'}${prog} · ${(job.message || '').replace(/^正在(?:翻译|清理超纲词)：/, '')}`;
 }
 function hideJobChip() { const c = $('#job-chip'); if (c) c.hidden = true; }
 
@@ -795,7 +820,8 @@ async function refreshReaderDuringJob(job) {
       || ch.en_title !== R.chapter.en_title || ch.status !== R.chapter.status;
     R.meta = meta;
     if (changed) R.chapter = ch;
-    const onThis = job.chapter_progress && job.chapter_progress.index === R.idx;
+    const onThis = (job.chapter_progress && job.chapter_progress.index === R.idx)
+      || (job.phase === 'cleanup' && job.current_chapter === R.idx);
     if (changed || onThis) await renderChapterArea(true);
     renderToc();
   } catch (e) { /* ignore */ }
@@ -889,7 +915,6 @@ function renderReaderShell() {
           </div>
         </div>
         <div class="tb-right">
-          <label class="chk" title="超纲词后面用小字标出中文意思"><input type="checkbox" id="chk-gloss"> 超纲词注释</label>
           <button class="icon-btn" id="btn-tts" data-act="tts-chapter" title="朗读正文（英文）"></button>
           <div class="aa-wrap">
             <button class="icon-btn aa-btn" id="btn-aa" title="阅读外观：字号 / 行距 / 字体 / 页宽">Aa</button>
@@ -898,6 +923,8 @@ function renderReaderShell() {
               <div class="rp-row"><label>行距</label><input type="range" id="set-lh" min="1.6" max="2.3" step="0.05" aria-label="行距"><span class="rp-val" id="val-lh"></span></div>
               <div class="rp-row"><label>字体</label><div class="rp-seg" id="rp-font"><button data-set-font="serif">衬线</button><button data-set-font="sans">无衬线</button></div></div>
               <div class="rp-row"><label>版心</label><div class="rp-seg" id="rp-width"><button data-set-width="narrow">窄</button><button data-set-width="normal">标准</button><button data-set-width="wide">宽</button></div></div>
+              <div class="rp-row" id="rp-mode-row"><label>模式</label><div class="rp-seg" id="rp-mode"><button data-set-mode="en">英文</button><button data-set-mode="bi">双语</button><button data-set-mode="zh">中文</button></div></div>
+              <div class="rp-row"><label>超纲词</label><div class="rp-seg" id="rp-beyond"><button data-set-beyond="both">标注+注释</button><button data-set-beyond="mark">仅标注</button><button data-set-beyond="none">不标注</button></div></div>
             </div>
           </div>
           <button class="icon-btn" id="btn-full" data-act="toggle-fullscreen" title="全屏阅读（F11）">${ic('expand')}</button>
@@ -915,11 +942,6 @@ function renderReaderShell() {
     const t = $('#toc');
     if (t) t.classList.toggle('collapsed', !S.prefs.tocOpen);
   };
-  $('#chk-gloss').onchange = (e) => {
-    S.prefs.showGloss = e.target.checked;
-    savePrefs();
-    renderChapterArea(true);
-  };
   const aaBtn = $('#btn-aa');
   if (aaBtn) aaBtn.onclick = (e) => {
     e.stopPropagation();
@@ -933,6 +955,8 @@ function renderReaderShell() {
   if (setFontEl) setFontEl.addEventListener('input', (e) => { S.prefs.fontSize = +e.target.value; savePrefs(); syncReaderPop(); });
   const setLhEl = $('#set-lh');
   if (setLhEl) setLhEl.addEventListener('input', (e) => { S.prefs.lineHeight = +e.target.value; savePrefs(); syncReaderPop(); });
+  $$('#rp-mode [data-set-mode]').forEach((b) => b.addEventListener('click', () => setReadingMode(b.dataset.setMode)));
+  $$('#rp-beyond [data-set-beyond]').forEach((b) => b.addEventListener('click', () => setBeyondState(b.dataset.setBeyond)));
   syncReaderPop();
   updateTtsBtn();
   updateReadProgress();
@@ -947,9 +971,14 @@ function renderReaderShell() {
   sc.addEventListener('mousedown', () => { hideChip(); });
   $('#chapter').addEventListener('mouseup', () => setTimeout(onTextSelected, 10));
   const chip = $('#sel-chip');
-  chip.innerHTML = `${ic('sparkles')}<span>AI 解析这句</span>`;
+  chip.innerHTML = `<button class="sel-btn" data-sel-act="note">${ic('pen')}<span>记笔记</span></button><span class="sel-sep" hidden></span><button class="sel-btn" data-sel-act="phrase" hidden>${ic('search')}<span>查词组</span></button><span class="sel-sep" hidden></span><button class="sel-btn" data-sel-act="ai">${ic('sparkles')}<span>AI 解析这句</span></button>`;
   chip.addEventListener('mousedown', (e) => e.preventDefault());
-  chip.addEventListener('click', () => {
+  chip.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-sel-act]');
+    if (!btn) return;
+    const act = btn.dataset.selAct;
+    if (act === 'note') { hideChip(); openNoteEditorFromSelection(); return; }
+    if (act === 'phrase') { lookupSelectedPhrase(); return; }
     if (S.selText) { const t = S.selText; hideChip(); showSentencePopup(t); }
   });
 }
@@ -965,6 +994,36 @@ function syncReaderPop() {
   if (vl) vl.textContent = Number(S.prefs.lineHeight || 1.95).toFixed(2);
   $$('#rp-font [data-set-font]').forEach((b) => b.classList.toggle('on', b.dataset.setFont === (S.prefs.fontFamily === 'sans' ? 'sans' : 'serif')));
   $$('#rp-width [data-set-width]').forEach((b) => b.classList.toggle('on', b.dataset.setWidth === (S.prefs.pageWidth || 'normal')));
+  $$('#rp-mode [data-set-mode]').forEach((b) => b.classList.toggle('on', b.dataset.setMode === (S.prefs.mode || 'en')));
+  const bs = beyondStateOfPrefs();
+  $$('#rp-beyond [data-set-beyond]').forEach((b) => b.classList.toggle('on', b.dataset.setBeyond === bs));
+  const mr = $('#rp-mode-row'); if (mr) mr.hidden = isOrigBook();
+}
+
+function beyondStateOfPrefs() {
+  if (S.prefs.markBeyond === false) return 'none';
+  if (S.prefs.showGloss === false) return 'mark';
+  return 'both';
+}
+
+function setBeyondState(state) {
+  const v = ['both', 'mark', 'none'].includes(state) ? state : 'both';
+  S.prefs.markBeyond = v !== 'none';
+  S.prefs.showGloss = v === 'both';
+  savePrefs();
+  if (S.view === 'reader') {
+    syncReaderPop();
+    renderChapterArea(true);
+  }
+}
+
+function setReadingMode(mode) {
+  const m = ['en', 'bi', 'zh'].includes(mode) ? mode : 'en';
+  if (S.prefs.mode === m) return;
+  S.prefs.mode = m;
+  savePrefs();
+  R.zhState = new Map();
+  if (S.view === 'reader') renderReader(true);
 }
 
 function toggleFullscreen(exit) {
@@ -1103,8 +1162,6 @@ async function renderReader(keepScroll = true) {
     b.style.display = orig && b.dataset.mode !== 'en' ? 'none' : '';
     b.classList.toggle('on', b.dataset.mode === curMode);
   });
-  const cg = $('#chk-gloss');
-  if (cg) cg.checked = !!S.prefs.showGloss;
   const tb = $('#tb-book');
   if (tb) {
     const total = (R.meta.chapters || []).length;
@@ -1252,18 +1309,33 @@ function currentJob() {
 }
 
 function jobCardHtml(job) {
+  const cleanup = job.phase === 'cleanup' || job.cleanup_only;
   const cp = job.chapter_progress || {};
-  const done = job.done_batches || 0, total = job.total_batches || 0;
+  const done = cleanup ? (job.cleanup_done || 0) : (job.done_batches || 0);
+  const total = cleanup ? (job.cleanup_total || 0) : (job.total_batches || 0);
   const pct = total ? Math.min(100, Math.round(done / total * 100)) : 5;
+  const title = cleanup
+    ? `AI 正在对照中文清理超纲词${total ? `（${done}/${total} 段）` : '…'}`
+    : `AI 正在翻译${cp.total_batches ? `（本章 ${cp.done_batches}/${cp.total_batches} 批）` : '…'}`;
+  const sub = cleanup
+    ? `${job.service_name ? `模型服务：${esc(job.service_name)}${job.service_model ? ' · ' + esc(job.service_model) : ''} · ` : ''}${esc(job.message || '')}`
+    : `${job.service_name ? `模型服务：${esc(job.service_name)}${job.service_model ? ' · ' + esc(job.service_model) : ''} · ` : ''}全书进度 ${done}/${total || '…'} 批 · ${esc(job.message || '')}`;
   return `<div class="job-card">
     <div class="spinner"></div>
     <div>
-      <div class="jc-title">AI 正在翻译${cp.total_batches ? `（本章 ${cp.done_batches}/${cp.total_batches} 批）` : '…'}</div>
-      <div class="jc-sub">${job.service_name ? `模型服务：${esc(job.service_name)}${job.service_model ? ' · ' + esc(job.service_model) : ''} · ` : ''}全书进度 ${done}/${total || '…'} 批 · ${esc(job.message || '')}</div>
+      <div class="jc-title">${title}</div>
+      <div class="jc-sub">${sub}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
     </div>
     <button class="btn ghost small" data-act="cancel-job">取消</button>
   </div>`;
+}
+
+function effectiveBeyondPolicy(book) {
+  const b = book || (R.meta && R.meta.book) || {};
+  if (b.beyond_policy === 'allow' || b.beyond_policy === 'disallow') return b.beyond_policy;
+  const cfg = (S.state && S.state.config) || {};
+  return cfg.beyond_policy === 'disallow' ? 'disallow' : 'allow';
 }
 
 function bookService() {
@@ -1343,11 +1415,12 @@ async function renderChapterArea(keepScroll = true) {
     return;
   }
 
+  const canClean = effectiveBeyondPolicy() === 'disallow' && !!ch.en && !isOrigBook();
   const head = `<header class="chapter-head">
       <div class="ch-eyebrow">Chapter ${R.idx + 1}</div>
       <h1 class="ch-title">${esc(ch.en_title || ch.title)}</h1>
       ${ch.en_title ? `<div class="ch-sub">${esc(ch.title)}</div>` : ''}
-      <div class="ch-meta">考纲：${esc(exam)} · 共 ${ch.paragraphs.length} 段</div>
+      <div class="ch-meta">考纲：${esc(exam)} · 共 ${ch.paragraphs.length} 段${canClean ? ` <button class="btn small ch-clean-btn" data-act="cleanup-chapter" ${jobHere ? 'disabled' : ''} title="让 AI 对照中文重写本章里的超纲词">清理超纲词</button>` : ''}</div>
     </header>`;
 
   // 刚从公版书库加入、章节内容还在后台下载
@@ -1365,7 +1438,7 @@ async function renderChapterArea(keepScroll = true) {
       html += untranslatedPanelHtml(runningThis, runningOther);
       if (runningThis) html += jobCardHtml(job);
     }
-    html += ch.paragraphs.map((p) => `<div class="para"><div class="zh-text">${esc(p)}</div></div>`).join('');
+    html += ch.paragraphs.map((p, i) => `<div class="para" data-i="${i}"><div class="zh-text">${esc(p)}</div></div>`).join('');
     area.innerHTML = html;
     applyScroll(area, sc, keepScroll, prevRatio);
     return;
@@ -1485,8 +1558,10 @@ function renderEnTokens(text, examKey) {
     if (proper) cls += ' proper';
     else if (info) {
       if (info.level === 'beyond') {
-        cls += ' beyond';
-        if (S.prefs.showGloss && info.gloss) gloss = `<span class="gloss">${esc(info.gloss)}</span>`;
+        if (S.prefs.markBeyond !== false) {
+          cls += ' beyond';
+          if (S.prefs.showGloss !== false && info.gloss) gloss = `<span class="gloss">${esc(info.gloss)}</span>`;
+        }
       } else if (info.target) cls += ' target';
     }
     const v = S.vocabMap[key];
@@ -1496,7 +1571,7 @@ function renderEnTokens(text, examKey) {
   return html;
 }
 
-function sentenceAround(text, start, end) {
+function sentenceRange(text, start, end) {
   const stop = /[.!?…]["”’')\]]*\s/g;
   let s = 0, m;
   while ((m = stop.exec(text))) {
@@ -1507,7 +1582,13 @@ function sentenceAround(text, start, end) {
   const n = stop.exec(text);
   let e = text.length;
   if (n) e = n.index + n[0].length;
-  return text.slice(s, e).trim();
+  while (s < e && /\s/.test(text[s])) s++;
+  while (e > s && /\s/.test(text[e - 1])) e--;
+  return { text: text.slice(s, e), start: s, end: e };
+}
+
+function sentenceAround(text, start, end) {
+  return sentenceRange(text, start, end).text;
 }
 
 function highlightWord(text, word) {
@@ -1518,6 +1599,77 @@ function highlightWord(text, word) {
     const re = new RegExp('\\b' + w + '(?:s|es|ed|ing|d)?\\b', 'gi');
     return e.replace(re, (m) => `<mark>${m}</mark>`);
   } catch (err) { return e; }
+}
+
+// 从句子里的上下文推测词性（规则启发，不用 AI）：只用于在释义里给「本句」那行做标记，
+// 结果不确定时宁可不标（见 renderWordPopup 里的唯一命中判断）。
+const POS_MODALS = new Set(['can', 'could', 'will', 'would', 'shall', 'should', 'may', 'might', 'must', 'do', 'does', 'did', "can't", "couldn't", "won't", "wouldn't", "shouldn't", "mustn't", "don't", "doesn't", "didn't"]);
+const POS_BE = new Set(['am', 'is', 'are', 'was', 'were', 'be', 'been', 'being', "'s", "'re", "'m"]);
+const POS_DET = new Set(['a', 'an', 'the', 'this', 'that', 'these', 'those', 'my', 'your', 'his', 'her', 'its', 'our', 'their', 'some', 'any', 'no', 'every', 'each', 'another', 'other', 'such', 'both', 'either', 'neither']);
+const POS_DEG = new Set(['very', 'so', 'too', 'quite', 'rather', 'extremely', 'really', 'pretty', 'fairly', 'highly', 'terribly', 'awfully']);
+const POS_TO_LEAD = new Set(['want', 'wants', 'wanted', 'decide', 'decided', 'try', 'tries', 'tried', 'refuse', 'refused', 'manage', 'managed', 'plan', 'planned', 'hope', 'hoped', 'expect', 'expected', 'need', 'needs', 'needed', 'able', 'ready', 'eager', 'fail', 'failed', 'learn', 'learned', 'learnt', 'promise', 'promised', 'agree', 'agreed', 'ask', 'asked', 'tell', 'told', 'begin', 'began', 'start', 'started', 'continue', 'continued', 'pretend', 'pretended', 'offer', 'offered', 'choose', 'chose', 'wish', 'wished', 'like', 'love', 'hate', 'prefer', 'used', 'supposed', 'have', 'has', 'had']);
+
+function guessPosFor(sentence, off) {
+  const toks = tokenizeEn(sentence).filter((t) => t.t === 'w');
+  const k = toks.findIndex((t) => t.start <= off && off < t.start + t.s.length);
+  if (k < 0) return null;
+  const low = (t) => t.s.toLowerCase().replace(/’/g, "'");
+  const w = low(toks[k]);
+  const at = (i) => (i >= 0 && i < toks.length ? low(toks[i]) : '');
+  let pi = k - 1;
+  while (pi >= 0 && /^(?:not|never)$/.test(at(pi))) pi--;
+  const prev = at(pi);
+  const prev2 = at(pi - 1);
+  if (POS_MODALS.has(prev)) return ['verb'];
+  if (prev === 'to' && POS_TO_LEAD.has(prev2)) return ['verb'];
+  if (POS_DEG.has(prev)) return /^[a-z]{3,}ly$/.test(w) ? ['adv'] : ['adj'];
+  if (POS_DET.has(prev)) return ['noun', 'adj'];
+  if (POS_BE.has(prev)) return /(?:ed|ing)$/.test(w) ? ['verb', 'adj'] : ['adj', 'verb'];
+  if (/^[a-z]{3,}ly$/.test(w)) return ['adv'];
+  if (/(?:tion|sion|ment|ness|ity|ance|ence|ship|hood|ism)$/.test(w)) return ['noun'];
+  if (/(?:ful|ous|ive|able|ible|less|ical|ic|ish|ary|ant|ent)$/.test(w)) return ['adj'];
+  return null;
+}
+
+// 弹窗「原句」「英英释义」里的英文词也可以点：渲染成 .w 片段（带句子内偏移）
+function renderClickableEn(text, hlStart = -1, hlEnd = -1) {
+  const parts = tokenizeEn(text);
+  let html = '';
+  for (const p of parts) {
+    if (p.t === 'raw') { html += esc(p.s); continue; }
+    const key = wordKey(p.s);
+    const hl = hlStart >= 0 && p.start >= hlStart && p.start < hlEnd;
+    html += `<span class="w${hl ? ' hl' : ''}" data-w="${escAttr(key)}" data-off="${p.start}">${esc(p.s)}</span>`;
+  }
+  return html;
+}
+
+// 当前词所在的 2–4 词候选词组（要求词之间只有空格，不跨标点）
+function phraseCandidates(sentence, off, len) {
+  const toks = tokenizeEn(sentence).filter((t) => t.t === 'w');
+  const k = toks.findIndex((t) => t.start <= off && off < t.start + t.s.length);
+  if (k < 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (let n = 2; n <= 4; n++) {
+    for (let a = Math.max(0, k - n + 1); a <= k; a++) {
+      if (a + n > toks.length) break;
+      const seg = toks.slice(a, a + n);
+      let ok = true;
+      for (let j = 0; j + 1 < seg.length; j++) {
+        const gap = sentence.slice(seg[j].start + seg[j].s.length, seg[j + 1].start);
+        if (!/^\s+$/.test(gap)) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const phrase = seg.map((t) => t.s).join(' ').toLowerCase().replace(/’/g, "'");
+      if (seen.has(phrase)) continue;
+      seen.add(phrase);
+      const start = seg[0].start;
+      const end = seg[n - 1].start + seg[n - 1].s.length;
+      out.push({ phrase, start, end, words: n, display: sentence.slice(start, end) });
+    }
+  }
+  return out;
 }
 
 function blankWord(text, word) {
@@ -1563,14 +1715,63 @@ function showWordPopup(el) {
   const orig = R.chapter.lang === 'en';
   const enText = orig ? ((R.chapter.paragraphs || [])[i] || '') : ((R.chapter.en || [])[i] || '');
   const zhText = orig ? '' : ((R.chapter.paragraphs || [])[i] || '');
-  const key = el.dataset.w;
-  const display = el.textContent;
-  const start = +(el.dataset.off || 0);
-  const sentence = sentenceAround(enText, start, start + display.length) || enText.slice(0, 300);
-  const info = S.dict[(R.chapter.exam || 'cet4') + '|' + key] || null;
-  R.popup = { kind: 'word', key, display, sentence, zhText, info, aiText: '', aiError: '', aiLoading: false };
+  openWordPopupData({
+    key: el.dataset.w,
+    display: el.textContent,
+    enText,
+    start: +(el.dataset.off || 0),
+    zhText,
+  });
+}
+
+function openWordPopupData({ key, display, enText = null, sentence = '', start = 0, zhText = '', isPhrase = false, noPos = false }) {
+  const exam = (R.chapter && R.chapter.exam) || 'cet4';
+  let sent = sentence, rel = Math.max(0, start);
+  if (enText != null) {
+    const sr = sentenceRange(enText, start, start + display.length);
+    if (sr.text) { sent = sr.text; rel = Math.max(0, start - sr.start); }
+    else sent = enText.slice(0, 300);
+  } else {
+    const sr = sentenceRange(sentence, start, start + display.length);
+    if (sr.text) { sent = sr.text; rel = Math.max(0, start - sr.start); }
+  }
+  const phrase = !!isPhrase || String(key || '').includes(' ');
+  const info = S.dict[exam + '|' + key] || null;
+  R.popup = {
+    kind: 'word', key, display, sentence: sent, relStart: rel, zhText: zhText || '', info,
+    isPhrase: phrase, phraseList: [], phraseLoaded: phrase,
+    posGuess: phrase || noPos ? null : guessPosFor(sent, rel),
+    aiText: '', aiError: '', aiLoading: false,
+  };
+  const p = R.popup;
   renderWordPopup();
   recordLookup(key, display);
+  if (!info) {
+    ensureDict([key], exam).then(() => {
+      if (R.popup === p) { p.info = S.dict[exam + '|' + key] || null; renderWordPopup(); }
+    }).catch(() => {});
+  }
+  if (!phrase) loadPopupPhrases(p);
+}
+
+async function loadPopupPhrases(p) {
+  const exam = (R.chapter && R.chapter.exam) || 'cet4';
+  const cands = phraseCandidates(p.sentence, p.relStart, p.display.length);
+  if (!cands.length) { p.phraseLoaded = true; return; }
+  try { await ensureDict(cands.map((c) => c.phrase), exam); } catch (e) { p.phraseLoaded = true; return; }
+  const found = [];
+  const seen = new Set();
+  for (const c of cands) {
+    const info = S.dict[exam + '|' + c.phrase];
+    if (info && info.found && info.phrase && info.translation && !seen.has(c.phrase)) {
+      seen.add(c.phrase);
+      found.push(Object.assign({}, c, { info }));
+    }
+  }
+  found.sort((a, b) => b.words - a.words || a.start - b.start);
+  p.phraseList = found.slice(0, 6);
+  p.phraseLoaded = true;
+  if (R.popup === p) renderWordPopup();
 }
 
 function recordLookup(word, display) {
@@ -1578,17 +1779,64 @@ function recordLookup(word, display) {
   api('/api/stats/lookup', { word, display }).catch(() => {});
 }
 
+// 拖选多个词 → 「查词组」
+async function lookupSelectedPhrase() {
+  const ctx = S.selCtx;
+  if (!ctx) return;
+  const display = (ctx.enText.slice(ctx.start, ctx.end) || S.selText || '').trim();
+  if (!display) return;
+  const key = display.toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ');
+  const exam = (R.chapter && R.chapter.exam) || 'cet4';
+  hideChip();
+  try { await ensureDict([key], exam); } catch (e) { toast(e.message, 'error'); return; }
+  const info = S.dict[exam + '|' + key];
+  if (info && info.found && info.translation) {
+    openWordPopupData({ key, display, enText: ctx.enText, start: ctx.start, zhText: ctx.zhText, isPhrase: true });
+  } else {
+    toast(`本地词典没有收录「${display}」这个词组`, 'info');
+  }
+}
+
 // ----- 词典释义排版：按词性分行（ECDICT 里是字面量 \n 或真实换行） -----
 function transLines(text) {
   return String(text || '').replace(/\\r\\n|\\n/g, '\n').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
 }
-function transHtml(text, fallback = '') {
+function posGroupsOf(prefix) {
+  const p = String(prefix || '').toLowerCase();
+  const out = [];
+  if (/(?:^|\s)(?:n|pl)\./.test(p)) out.push('noun');
+  if (/(?:^|\s)(?:v|vt|vi|aux)\./.test(p)) out.push('verb');
+  if (/(?:^|\s)(?:a|adj)\./.test(p)) out.push('adj');
+  if (/(?:^|\s)adv\./.test(p)) out.push('adv');
+  if (/(?:^|\s)prep\./.test(p)) out.push('prep');
+  if (/(?:^|\s)conj\./.test(p)) out.push('conj');
+  if (/(?:^|\s)pron\./.test(p)) out.push('pron');
+  if (/(?:^|\s)num\./.test(p)) out.push('num');
+  return out;
+}
+function transHtml(text, fallback = '', hitPos = null) {
   const lines = transLines(text);
   if (!lines.length) return fallback;
-  return lines.map((line) => {
+  let matched = -1;
+  if (hitPos && hitPos.length) {
+    const posLineCount = lines.filter((l) => /^(?:[a-z]{1,5}\.\s*)+/i.test(l)).length;
+    if (posLineCount > 1) {
+      const hits = [];
+      lines.forEach((line, idx) => {
+        const m = line.match(/^((?:[a-z]{1,5}\.\s*)+)(.+)$/);
+        if (!m) return;
+        const groups = posGroupsOf(m[1]);
+        if (hitPos.some((x) => groups.includes(x))) hits.push(idx);
+      });
+      // 只有唯一命中时标出来，避免把「可能」当「确定」
+      if (hits.length === 1) matched = hits[0];
+    }
+  }
+  return lines.map((line, idx) => {
     const m = line.match(/^((?:[a-z]{1,5}\.\s*)+|\[[^\]]+\]\s*)(.+)$/);
-    if (m) return `<div class="tr-line"><span class="tr-pos">${esc(m[1].trim())}</span><span class="tr-body">${esc(m[2])}</span></div>`;
-    return `<div class="tr-line"><span class="tr-body">${esc(line)}</span></div>`;
+    const hit = idx === matched;
+    if (m) return `<div class="tr-line${hit ? ' hit' : ''}"><span class="tr-pos">${esc(m[1].trim())}</span><span class="tr-body">${esc(m[2])}</span>${hit ? '<span class="tr-hit" title="根据句子位置推测">本句</span>' : ''}</div>`;
+    return `<div class="tr-line${hit ? ' hit' : ''}"><span class="tr-body">${esc(line)}</span></div>`;
   }).join('');
 }
 function transOneLine(text) {
@@ -1600,19 +1848,33 @@ function renderWordPopup() {
   const pop = $('#word-pop');
   if (!p || p.kind !== 'word') { if (pop) pop.hidden = true; return; }
   const info = p.info || {};
+  const isPhrase = !!p.isPhrase || String(p.key || '').includes(' ');
   const vocab = S.vocabMap[p.key];
   const curFam = vocab ? vocab.familiarity : null;
   const examNm = examName(R.chapter ? R.chapter.exam : '');
   const badges = [];
-  if (info.level === 'beyond') badges.push('<span class="badge beyond">超纲词</span>');
-  if (info.target) badges.push(`<span class="badge target">${esc(examNm)}目标词</span>`);
-  (info.tag_names || []).forEach((t) => { if (!(info.target && t === examNm)) badges.push(`<span class="badge">${esc(t)}</span>`); });
+  if (isPhrase) {
+    badges.push('<span class="badge">词组</span>');
+  } else {
+    if (info.level === 'beyond') badges.push('<span class="badge beyond">超纲词</span>');
+    if (info.target) badges.push(`<span class="badge target">${esc(examNm)}目标词</span>`);
+    (info.tag_names || []).forEach((t) => { if (!(info.target && t === examNm)) badges.push(`<span class="badge">${esc(t)}</span>`); });
+  }
   if (vocab) badges.push('<span class="badge ok">已在生词本</span>');
   const trans = info.translation
-    ? transHtml(info.translation)
+    ? transHtml(info.translation, '', p.posGuess)
     : '<span class="muted">本地词典没有收录这个词。点下面的「AI 语境解读」看看它在句子里的意思。</span>';
+  const phHtml = (!isPhrase && p.phraseList && p.phraseList.length)
+    ? `<div class="pop-phrases">
+        <div class="ctx-label">相关词组</div>
+        <div class="phrase-chips">${p.phraseList.map((ph) => `<button class="phrase-chip" data-phrase="${escAttr(ph.phrase)}" data-off="${ph.start}" data-display="${escAttr(ph.display)}"><span class="pc-word">${esc(ph.display)}</span><span class="pc-tr">${esc(transOneLine(ph.info.translation).slice(0, 32))}</span></button>`).join('')}</div>
+      </div>`
+    : '';
   const defText = (info.definition || '').replace(/\\n/g, '\n');
-  const sentenceHtml = highlightWord(p.sentence, p.display);
+  const defHtml = defText
+    ? `<details class="pop-def"><summary>英英释义</summary><div class="pop-def-body">${defText.split('\n').filter((l) => l.trim()).map((line) => `<div class="pop-def-line" data-ctx="${escAttr(line)}" data-kind="def">${renderClickableEn(line)}</div>`).join('')}</div></details>`
+    : '';
+  const sentenceHtml = renderClickableEn(p.sentence, p.relStart, p.relStart + p.display.length);
   const aiHtml = p.aiLoading
     ? '<span class="muted">AI 正在思考…</span>'
     : (p.aiError ? `<span style="color:var(--red)">${esc(p.aiError)}</span>` : esc(p.aiText));
@@ -1626,10 +1888,11 @@ function renderWordPopup() {
     ${info.phonetic ? `<div class="pop-phon">/${esc(info.phonetic)}/</div>` : ''}
     <div class="pop-badges">${badges.join('')}</div>
     <div class="pop-trans">${trans}</div>
-    ${defText ? `<details class="pop-def"><summary>英英释义</summary><div class="pop-def-body">${esc(defText)}</div></details>` : ''}
+    ${phHtml}
+    ${defHtml}
     <div class="pop-ctx">
       <div class="ctx-label">原句</div>
-      <div class="ctx-en">${sentenceHtml}</div>
+      <div class="ctx-en" data-ctx="${escAttr(p.sentence)}" data-kind="sent">${sentenceHtml}</div>
       ${p.zhText ? `<div class="ctx-zh muted">${esc(p.zhText)}</div>` : ''}
     </div>
     <div class="fam-group" data-word="${escAttr(p.key)}">
@@ -1689,14 +1952,63 @@ function onTextSelected() {
   const chip = $('#sel-chip');
   if (!sel || sel.isCollapsed || !sel.rangeCount) { hideChip(); return; }
   const txt = sel.toString().trim();
-  if (txt.length < 2 || txt.length > 350 || !/[A-Za-z]/.test(txt)) { hideChip(); return; }
+  if (txt.length < 2 || txt.length > 350) { hideChip(); return; }
   const node = sel.anchorNode;
   const el = node && (node.nodeType === 1 ? node : node.parentElement);
-  if (!el || !el.closest('.en-text') || !el.closest('#chapter')) { hideChip(); return; }
-  const rect = sel.getRangeAt(0).getBoundingClientRect();
+  if (!el || !el.closest('.para') || !el.closest('#chapter')) { hideChip(); return; }
+  const inEn = !!el.closest('.en-text');
+  const range = sel.getRangeAt(0);
+  const rect = range.getBoundingClientRect();
+  const sEl = range.startContainer && (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement);
+  const eEl = range.endContainer && (range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement);
+  const sw = sEl && sEl.closest ? sEl.closest('.w') : null;
+  const ew = eEl && eEl.closest ? eEl.closest('.w') : null;
+  const paraEl = el.closest('.para');
+  const pi = paraEl && paraEl.dataset.i != null ? +paraEl.dataset.i : -1;
+  let selCtx = null;
+  if (inEn && paraEl && sw && ew && sw.dataset.off != null && ew.dataset.off != null && sw.closest('.para') === paraEl && ew.closest('.para') === paraEl) {
+    const i = +paraEl.dataset.i;
+    const orig = R.chapter.lang === 'en';
+    const enText = orig ? ((R.chapter.paragraphs || [])[i] || '') : ((R.chapter.en || [])[i] || '');
+    const zhText = orig ? '' : ((R.chapter.paragraphs || [])[i] || '');
+    const sOff = +sw.dataset.off;
+    const eOff = +ew.dataset.off + ew.textContent.length;
+    if (enText && eOff > sOff && eOff - sOff <= 200) selCtx = { enText, start: sOff, end: eOff, zhText };
+  }
+  S.selCtx = selCtx;
+  // 记笔记用：无论选的是英文还是中文，都记下对应段落和双语上下文
+  let selNote = null;
+  if (paraEl && pi >= 0 && R.chapter) {
+    const orig = R.chapter.lang === 'en';
+    let quoteEn = '';
+    let quoteZh = '';
+    if (inEn) {
+      quoteEn = txt;
+      quoteZh = orig ? '' : ((R.chapter.paragraphs || [])[pi] || '');
+    } else {
+      quoteZh = txt;
+      quoteEn = orig ? ((R.chapter.paragraphs || [])[pi] || '') : ((R.chapter.en || [])[pi] || '');
+    }
+    selNote = { para: pi, lang: inEn ? 'en' : 'zh', text: txt, quoteEn, quoteZh };
+  }
+  S.selNote = selNote;
+  const raw = txt.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '');
+  const words = raw ? raw.match(/[A-Za-z]+(?:['’\-][A-Za-z]+)*/g) || [] : [];
+  const phraseOk = !!selCtx && words.length >= 2 && words.length <= 5 && /^[A-Za-z][A-Za-z'’\- ]*$/.test(raw);
+  const aiOk = inEn && /[A-Za-z]/.test(txt);
+  const noteBtn = chip.querySelector('[data-sel-act="note"]');
+  const pb = chip.querySelector('[data-sel-act="phrase"]');
+  const ab = chip.querySelector('[data-sel-act="ai"]');
+  const seps = chip.querySelectorAll('.sel-sep');
+  if (noteBtn) noteBtn.hidden = false;
+  if (pb) pb.hidden = !phraseOk;
+  if (ab) ab.hidden = !aiOk;
+  if (seps[0]) seps[0].hidden = !(phraseOk || aiOk);
+  if (seps[1]) seps[1].hidden = !(phraseOk && aiOk);
   S.selText = txt;
   chip.hidden = false;
-  chip.style.left = Math.max(8, Math.min(window.innerWidth - 160, rect.left + rect.width / 2 - 70)) + 'px';
+  const cw = chip.offsetWidth || 150;
+  chip.style.left = Math.max(8, Math.min(window.innerWidth - cw - 8, rect.left + rect.width / 2 - cw / 2)) + 'px';
   chip.style.top = Math.max(54, rect.top - 42) + 'px';
 }
 
@@ -1730,6 +2042,333 @@ async function setFamiliarity(key, fam) {
     updateBadges();
     if (R.popup && R.popup.kind === 'word' && R.popup.key === key) renderWordPopup();
     toast(`「${res.entry.display || key}」已标记为「${FAM_NAME[fam]}」`, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ---------------- 读书笔记 ----------------
+// 轻量 Markdown 渲染（先转义再解析，支持标题 / 粗体 / 斜体 / 代码 / 引用 / 列表 / 链接 / 分隔线 / 代码块）
+function mdInline(text) {
+  let s = esc(text || '');
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
+
+function mdToHtml(src) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  let html = '';
+  let inCode = false;
+  let codeBuf = [];
+  let listType = '';
+  const closeList = () => { if (listType) { html += `</${listType}>`; listType = ''; } };
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) {
+      if (inCode) {
+        html += `<pre class="md-code"><code>${esc(codeBuf.join('\n'))}</code></pre>`;
+        codeBuf = [];
+        inCode = false;
+      } else { closeList(); inCode = true; codeBuf = []; }
+      continue;
+    }
+    if (inCode) { codeBuf.push(line); continue; }
+    const t = line.trim();
+    if (!t) { closeList(); continue; }
+    let m;
+    if ((m = t.match(/^(#{1,4})\s+(.+)$/))) {
+      closeList();
+      const lv = Math.min(4, m[1].length) + 1;
+      html += `<h${lv} class="md-h">${mdInline(m[2])}</h${lv}>`;
+      continue;
+    }
+    if (/^>\s?/.test(t)) { closeList(); html += `<blockquote class="md-quote">${mdInline(t.replace(/^>\s?/, ''))}</blockquote>`; continue; }
+    if (/^[-*+]\s+/.test(t)) {
+      if (listType !== 'ul') { closeList(); html += '<ul class="md-list">'; listType = 'ul'; }
+      html += `<li>${mdInline(t.replace(/^[-*+]\s+/, ''))}</li>`;
+      continue;
+    }
+    if (/^\d+[.)]\s+/.test(t)) {
+      if (listType !== 'ol') { closeList(); html += '<ol class="md-list">'; listType = 'ol'; }
+      html += `<li>${mdInline(t.replace(/^\d+[.)]\s+/, ''))}</li>`;
+      continue;
+    }
+    if (/^(-{3,}|\*{3,})$/.test(t)) { closeList(); html += '<hr class="md-hr">'; continue; }
+    closeList();
+    html += `<p class="md-p">${mdInline(t)}</p>`;
+  }
+  if (inCode) html += `<pre class="md-code"><code>${esc(codeBuf.join('\n'))}</code></pre>`;
+  closeList();
+  return html || '<span class="muted">（空）</span>';
+}
+
+function findNote(id) {
+  return ((S.notes && S.notes.items) || []).find((x) => x.id === id) || null;
+}
+
+async function showNotes(tab) {
+  S.view = 'notes';
+  S.notesTab = tab === 'books' ? 'books' : 'excerpts';
+  updateNav();
+  hidePopup();
+  closeReview();
+  setTitlebar('读书笔记');
+  try {
+    const res = await api('/api/notes');
+    S.notes = {
+      items: Array.isArray(res.items) ? res.items : [],
+      book_notes: Array.isArray(res.book_notes) ? res.book_notes : [],
+      books: Array.isArray(res.books) ? res.books : [],
+    };
+  } catch (e) {
+    S.notes = { items: [], book_notes: [], books: [] };
+    toast(e.message, 'error');
+  }
+  renderNotes();
+}
+
+function noteCardHtml(ent) {
+  const quote = ent.quote_en || ent.quote_zh || '';
+  const other = ent.quote_en && ent.quote_zh ? ent.quote_zh : '';
+  const loc = ent.chapter_title ? `第 ${(ent.chapter || 0) + 1} 章 · ${esc(ent.chapter_title)}` : `第 ${(ent.chapter || 0) + 1} 章`;
+  return `<div class="note-card" data-nid="${escAttr(ent.id)}">
+    <div class="nc-head">
+      <span class="nc-book">《${esc(ent.book_title || '未知书籍')}》 · ${loc} · ${timeAgo(ent.updated_at || ent.created_at)}</span>
+      <span class="nc-actions">
+        ${ent.book_id ? `<button class="btn small" data-act="note-jump" data-nid="${escAttr(ent.id)}">回到原文</button>` : ''}
+        <button class="btn small" data-act="note-edit" data-nid="${escAttr(ent.id)}">编辑</button>
+        <button class="icon-btn" data-act="note-del" data-nid="${escAttr(ent.id)}" title="删除笔记">${ic('trash')}</button>
+      </span>
+    </div>
+    ${quote ? `<blockquote class="nc-quote">${esc(quote)}${other ? `<div class="nc-quote-zh">${esc(other)}</div>` : ''}</blockquote>` : ''}
+    <div class="md-body">${ent.note ? mdToHtml(ent.note) : '<span class="muted">（没有写想法）</span>'}</div>
+  </div>`;
+}
+
+function bookNoteCardHtml(x) {
+  const bn = x.note;
+  return `<div class="note-card book-note-card" data-bid="${escAttr(x.id)}">
+    <div class="nc-head">
+      <span class="nc-book">${esc(x.title || '（未命名）')}${bn ? ` · ${timeAgo(bn.updated_at)}` : ''}</span>
+      <span class="nc-actions">
+        <button class="btn small" data-act="booknote-edit" data-bid="${escAttr(x.id)}" data-title="${escAttr(x.title || '')}">${bn ? '编辑书评' : '写书评'}</button>
+        ${bn ? `<button class="icon-btn" data-act="booknote-del" data-bid="${escAttr(x.id)}" title="删除书评">${ic('trash')}</button>` : ''}
+      </span>
+    </div>
+    ${bn ? `<div class="md-body">${mdToHtml(bn.content)}</div>` : '<div class="muted" style="margin-top:8px;font-size:13px">还没有写这本书的总笔记</div>'}
+  </div>`;
+}
+
+function renderNotes() {
+  const n = S.notes || { items: [], book_notes: [], books: [] };
+  const tab = S.notesTab === 'books' ? 'books' : 'excerpts';
+  $('#app').innerHTML = `<main class="page"><div class="page-inner">
+    <div class="page-head">
+      <div><h1>读书笔记 <span class="muted">摘录 ${n.items.length} 条 · 书评 ${n.book_notes.length} 篇</span></h1></div>
+      <div class="vocab-tools">
+        <div class="chips" id="notes-tabs">
+          <button class="chip ${tab === 'excerpts' ? 'on' : ''}" data-notes-tab="excerpts">摘录笔记 ${n.items.length}</button>
+          <button class="chip ${tab === 'books' ? 'on' : ''}" data-notes-tab="books">书评笔记 ${n.book_notes.length}</button>
+        </div>
+      </div>
+    </div>
+    <div class="notes-tools">
+      <input id="notes-search" class="notes-search" type="search" placeholder="搜索笔记、摘录或书名…" value="${escAttr(S.notesQuery || '')}">
+      ${tab === 'excerpts' ? `<select id="notes-book-filter" class="notes-select"><option value="">全部书籍</option>${n.books.map((b) => `<option value="${escAttr(b.id)}" ${S.notesBookFilter === b.id ? 'selected' : ''}>${esc(b.title)}</option>`).join('')}</select>` : ''}
+    </div>
+    <div id="notes-list"></div>
+  </div></main>`;
+  const si = $('#notes-search');
+  if (si) si.addEventListener('input', () => { S.notesQuery = si.value; renderNotesList(); });
+  const bf = $('#notes-book-filter');
+  if (bf) bf.addEventListener('change', () => { S.notesBookFilter = bf.value; renderNotesList(); });
+  renderNotesList();
+}
+
+function renderNotesList() {
+  const root = $('#notes-list');
+  if (!root) return;
+  const n = S.notes || { items: [], book_notes: [], books: [] };
+  const q = (S.notesQuery || '').trim().toLowerCase();
+  if (S.notesTab === 'books') {
+    const map = new Map();
+    n.books.forEach((b) => map.set(b.id, { id: b.id, title: b.title, note: null }));
+    n.book_notes.forEach((bn) => {
+      const cur = map.get(bn.book_id) || { id: bn.book_id, title: bn.book_title || '未知书籍', note: null };
+      cur.note = bn;
+      map.set(bn.book_id, cur);
+    });
+    let list = Array.from(map.values());
+    if (q) list = list.filter((x) => (x.title || '').toLowerCase().includes(q) || ((x.note && x.note.content) || '').toLowerCase().includes(q));
+    if (!list.length) { root.innerHTML = '<div class="empty">没有匹配的书评笔记</div>'; return; }
+    root.innerHTML = `<div class="booknote-list">${list.map(bookNoteCardHtml).join('')}</div>`;
+    return;
+  }
+  let items = n.items.slice();
+  if (S.notesBookFilter) items = items.filter((x) => x.book_id === S.notesBookFilter);
+  if (q) items = items.filter((x) => [x.note, x.quote_en, x.quote_zh, x.book_title, x.chapter_title].some((s) => String(s || '').toLowerCase().includes(q)));
+  if (!n.items.length) { root.innerHTML = '<div class="empty">还没有摘录笔记<br>阅读时拖选一句话，点浮动按钮里的「记笔记」就可以记下来</div>'; return; }
+  if (!items.length) { root.innerHTML = '<div class="empty">没有匹配的笔记</div>'; return; }
+  root.innerHTML = `<div class="note-list">${items.map(noteCardHtml).join('')}</div>`;
+}
+
+function openNoteEditor(ent, draft) {
+  const editing = !!ent;
+  const data = editing ? ent : (draft || {});
+  const quoteEn = data.quote_en || '';
+  const quoteZh = data.quote_zh || '';
+  const loc = `《${esc(data.book_title || '未知书籍')}》 · 第 ${(data.chapter || 0) + 1} 章${data.chapter_title ? ` · ${esc(data.chapter_title)}` : ''}`;
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h3>${editing ? '编辑笔记' : '记笔记'}</h3><button class="icon-btn" id="note-x" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="note-src">${loc}</div>
+        ${quoteEn || quoteZh ? `<blockquote class="nc-quote">${esc(quoteEn || quoteZh)}${quoteEn && quoteZh ? `<div class="nc-quote-zh">${esc(quoteZh)}</div>` : ''}</blockquote>` : ''}
+        <label class="field"><span>想法 <span class="sub">支持 Markdown：**粗体**、*斜体*、- 列表、> 引用、# 标题、\`代码\`、[链接](https://…)</span></span>
+          <textarea id="note-text" class="note-area" placeholder="写下你的想法…">${esc(data.note || '')}</textarea>
+        </label>
+        <div class="md-body note-preview" id="note-preview"></div>
+      </div>
+      <div class="modal-foot">
+        ${editing ? `<button class="btn ghost danger" id="note-del">删除</button>` : ''}
+        <span style="flex:1"></span>
+        <button class="btn ghost" id="note-cancel">取消</button>
+        <button class="btn primary" id="note-save">保存笔记</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  const ta = $('#note-text');
+  const pv = $('#note-preview');
+  const sync = () => { pv.innerHTML = ta.value.trim() ? mdToHtml(ta.value) : '<span class="muted">预览区</span>'; };
+  ta.addEventListener('input', sync);
+  sync();
+  $('#note-x').onclick = close;
+  $('#note-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#note-save').onclick = async () => {
+    try {
+      if (editing) {
+        await api('/api/notes', { action: 'update', id: ent.id, note: ta.value });
+      } else {
+        await api('/api/notes', {
+          action: 'add', book_id: data.book_id || '', book_title: data.book_title || '',
+          chapter: data.chapter || 0, chapter_title: data.chapter_title || '', para: data.para || 0,
+          quote_en: quoteEn, quote_zh: quoteZh, note: ta.value,
+        });
+      }
+      close();
+      toast('笔记已保存', 'success');
+      if (S.view === 'notes') await showNotes(S.notesTab);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const del = $('#note-del');
+  if (del) del.onclick = async () => {
+    if (!confirm('确定删除这条笔记吗？')) return;
+    try {
+      await api('/api/notes', { action: 'delete', id: ent.id });
+      close();
+      toast('笔记已删除');
+      if (S.view === 'notes') await showNotes(S.notesTab);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  ta.focus();
+}
+
+function openNoteEditorFromSelection() {
+  const n = S.selNote;
+  if (!n) { toast('请先选中一段文字', 'error'); return; }
+  const book = (R.meta && R.meta.book) || {};
+  openNoteEditor(null, {
+    book_id: R.bookId || '',
+    book_title: book.title || '',
+    chapter: R.idx >= 0 ? R.idx : 0,
+    chapter_title: R.chapter ? (R.chapter.title || '') : '',
+    para: n.para >= 0 ? n.para : 0,
+    quote_en: n.quoteEn || '',
+    quote_zh: n.quoteZh || '',
+    note: '',
+  });
+}
+
+function openBookNoteEditor(bookId, title) {
+  const n = S.notes || { book_notes: [], books: [] };
+  const existing = (n.book_notes || []).find((x) => x.book_id === bookId);
+  const bookTitle = title || (existing && existing.book_title) || '';
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h3>书评 · ${esc(bookTitle)}</h3><button class="icon-btn" id="bn-x" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <label class="field"><span>这本书的总笔记 <span class="sub">支持 Markdown</span></span>
+          <textarea id="bn-text" class="note-area" placeholder="读完这本书的感想、人物、结构…">${esc((existing && existing.content) || '')}</textarea>
+        </label>
+        <div class="md-body note-preview" id="bn-preview"></div>
+      </div>
+      <div class="modal-foot">
+        ${existing ? '<button class="btn ghost danger" id="bn-del">删除书评</button>' : ''}
+        <span style="flex:1"></span>
+        <button class="btn ghost" id="bn-cancel">取消</button>
+        <button class="btn primary" id="bn-save">保存书评</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  const ta = $('#bn-text');
+  const pv = $('#bn-preview');
+  const sync = () => { pv.innerHTML = ta.value.trim() ? mdToHtml(ta.value) : '<span class="muted">预览区</span>'; };
+  ta.addEventListener('input', sync);
+  sync();
+  $('#bn-x').onclick = close;
+  $('#bn-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#bn-save').onclick = async () => {
+    try {
+      await api('/api/notes', { action: 'save_book', book_id: bookId, book_title: bookTitle, content: ta.value });
+      close();
+      toast('书评已保存', 'success');
+      if (S.view === 'notes') await showNotes(S.notesTab);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const del = $('#bn-del');
+  if (del) del.onclick = async () => {
+    if (!confirm('确定删除这本书的书评吗？')) return;
+    try {
+      await api('/api/notes', { action: 'delete_book', book_id: bookId });
+      close();
+      toast('书评已删除');
+      if (S.view === 'notes') await showNotes(S.notesTab);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  ta.focus();
+}
+
+async function jumpToNote(id) {
+  const ent = findNote(id);
+  if (!ent) return;
+  if (!ent.book_id) { toast('这条笔记没有关联书籍'); return; }
+  const ch = Math.max(0, ent.chapter || 0);
+  S.pendingJump = { bookId: ent.book_id, chapter: ch, para: Math.max(0, ent.para || 0) };
+  const target = `#/book/${ent.book_id}/${ch}`;
+  if (location.hash === target) route(); else location.hash = target;
+}
+
+async function deleteNoteById(id) {
+  if (!confirm('确定删除这条笔记吗？')) return;
+  try {
+    await api('/api/notes', { action: 'delete', id });
+    toast('笔记已删除');
+    await showNotes(S.notesTab);
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function deleteBookNote(bookId) {
+  if (!confirm('确定删除这本书的书评吗？')) return;
+  try {
+    await api('/api/notes', { action: 'delete_book', book_id: bookId });
+    toast('书评已删除');
+    await showNotes(S.notesTab);
   } catch (e) { toast(e.message, 'error'); }
 }
 
@@ -2134,15 +2773,31 @@ function renderReview() {
     return;
   }
   const w = rv.queue[rv.i];
+  const word = w.display || w.word;
   const pct = Math.round(((rv.i + 1) / rv.queue.length) * 100);
+  let prompt = '';
+  let weakCtx = false;
+  if (w.context_en) {
+    const blanked = blankWord(w.context_en, word);
+    const rest = blanked.replace(/<[^>]+>/g, '').replace(/_+/g, '').replace(/[^A-Za-z]/g, '');
+    if (rest.length >= 3) prompt = `<div class="rv-ctx">${blanked}</div>`;
+    else if (w.context_zh) {
+      weakCtx = true;
+      prompt = `<div class="rv-ctx rv-ctx-zh">${esc(w.context_zh.slice(0, 140))}${w.context_zh.length > 140 ? '…' : ''}</div>`;
+    }
+  }
+  if (!prompt) prompt = '<div class="rv-ctx muted">（没有保存例句，直接回忆它的意思）</div>';
   root.innerHTML = `<div class="review-mask"><div class="review-card">
     <div class="rv-top"><span>复习</span><span class="rv-progress"><i style="width:${pct}%"></i></span><span>${rv.i + 1} / ${rv.queue.length}</span><button class="icon-btn" data-act="rv-close" title="退出复习">${ic('x')}</button></div>
-    ${w.context_en ? `<div class="rv-ctx">${blankWord(w.context_en, w.display || w.word)}</div>` : '<div class="rv-ctx muted">（这个词没有保存例句，直接回忆它的意思）</div>'}
+    <div class="rv-prompt">
+      <div class="rv-hint">回忆这个词的意思</div>
+      <div class="rv-word">${esc(word)} <button class="icon-btn" data-say="${escAttr(w.word)}" title="朗读">${ic('volume')}</button></div>
+      ${w.phonetic ? `<div class="rv-phon">/${esc(w.phonetic)}/</div>` : ''}
+      ${prompt}
+    </div>
     ${rv.revealed ? `<div class="rv-answer">
-        <div class="rv-word">${esc(w.display || w.word)} <button class="icon-btn" data-say="${escAttr(w.word)}" title="朗读">${ic('volume')}</button></div>
-        ${w.phonetic ? `<div class="rv-phon">/${esc(w.phonetic)}/</div>` : ''}
         <div class="rv-trans">${transHtml(w.translation, '（无释义）')}</div>
-        ${w.context_zh ? `<div class="rv-zh">${esc(w.context_zh)}</div>` : ''}
+        ${w.context_zh && !weakCtx ? `<div class="rv-zh">${esc(w.context_zh)}</div>` : ''}
       </div>
       <div class="rv-grade">
         <button class="btn danger-soft" data-fam="new">不认识</button>
@@ -2205,6 +2860,8 @@ function renderSettings() {
   let body = '';
   if (tab === 'ai') body = aiTabHtml(st);
   else if (tab === 'exam') body = examTabHtml(st);
+  else if (tab === 'reading') body = readingTabHtml(st);
+  else if (tab === 'appearance') body = appearanceTabHtml(st);
   else if (tab === 'storage') body = storageTabHtml(st);
   else body = aboutTabHtml(st);
   $('#app').innerHTML = `<main class="page"><div class="page-inner">
@@ -2212,6 +2869,7 @@ function renderSettings() {
     <div class="settings-layout">${subnav}<section class="settings-content" id="settings-content">${body}</section></div>
   </div></main>`;
   if (S.svcForm) renderModelPicker();
+  if (tab === 'reading') bindReadingPrefs();
 }
 
 function activeService(st) {
@@ -2493,18 +3151,175 @@ async function serviceAction(act, id) {
   }
 }
 
+function appearanceTabHtml(st) {
+  const curTheme = (S.prefs && S.prefs.theme) || 'light';
+  const themeOpts = [
+    ['light', '日间', '浅色界面，适合白天阅读', 'sun'],
+    ['dark', '夜间', '深色界面，适合晚上阅读', 'moon'],
+    ['system', '跟随系统', '跟随 Windows 的浅色 / 深色设置自动切换', 'globe'],
+  ];
+  return `<section class="card">
+    <h2>主题</h2>
+    <p class="hint">切换后标题栏和整个界面会一起变色。阅读的字号、行距、字体、版心等在「阅读偏好」里单独设置。</p>
+    <div class="exam-grid theme-grid">${themeOpts.map(([k, name, desc, icn]) => `<button class="exam-opt ${curTheme === k ? 'on' : ''}" data-theme-set="${k}"><b>${ic(icn, 16)} ${esc(name)}</b><span>${esc(desc)}</span></button>`).join('')}</div>
+  </section>`;
+}
+
+function readingTabHtml(st) {
+  const pref = S.prefs || {};
+  const fontSz = Number(pref.fontSize || 20);
+  const lh = Number(pref.lineHeight || 1.95);
+  const fam = pref.fontFamily === 'sans' ? 'sans' : 'serif';
+  const width = ['narrow', 'normal', 'wide'].includes(pref.pageWidth) ? pref.pageWidth : 'normal';
+  const mode = ['en', 'bi', 'zh'].includes(pref.mode) ? pref.mode : 'en';
+  const beyondState = beyondStateOfPrefs();
+  return `<section class="card">
+    <h2>阅读默认偏好</h2>
+    <p class="hint">作为所有书的默认阅读外观。阅读页右上角的「Aa」和顶部模式按钮也使用同一份偏好，可随时快捷调整。</p>
+    <div class="pref-list">
+      <div class="pref-row">
+        <label for="pref-font">字号</label>
+        <input type="range" id="pref-font" min="15" max="28" step="1" value="${fontSz}" aria-label="字号">
+        <span class="pref-val" id="pref-font-val">${fontSz}px</span>
+      </div>
+      <div class="pref-row">
+        <label for="pref-lh">行距</label>
+        <input type="range" id="pref-lh" min="1.6" max="2.3" step="0.05" value="${lh}" aria-label="行距">
+        <span class="pref-val" id="pref-lh-val">${lh.toFixed(2)}</span>
+      </div>
+      <div class="pref-row">
+        <label>字体</label>
+        <div class="rp-seg pref-seg" id="pref-font-family">
+          <button type="button" data-pref-font="serif" class="${fam === 'serif' ? 'on' : ''}">衬线</button>
+          <button type="button" data-pref-font="sans" class="${fam === 'sans' ? 'on' : ''}">无衬线</button>
+        </div>
+      </div>
+      <div class="pref-row">
+        <label>版心</label>
+        <div class="rp-seg pref-seg" id="pref-width">
+          ${[['narrow', '窄'], ['normal', '标准'], ['wide', '宽']].map(([k, n]) => `<button type="button" data-pref-width="${k}" class="${width === k ? 'on' : ''}">${n}</button>`).join('')}
+        </div>
+      </div>
+      <div class="pref-row">
+        <label>默认模式</label>
+        <div class="rp-seg pref-seg" id="pref-mode">
+          ${[['en', '英文精读'], ['bi', '双语对照'], ['zh', '中文原文']].map(([k, n]) => `<button type="button" data-pref-mode="${k}" class="${mode === k ? 'on' : ''}">${n}</button>`).join('')}
+        </div>
+      </div>
+      <div class="pref-row">
+        <label>超纲词</label>
+        <div class="rp-seg pref-seg" id="pref-beyond">
+          <button type="button" data-pref-beyond="both" class="${beyondState === 'both' ? 'on' : ''}">标注 + 注释</button>
+          <button type="button" data-pref-beyond="mark" class="${beyondState === 'mark' ? 'on' : ''}">仅标注</button>
+          <button type="button" data-pref-beyond="none" class="${beyondState === 'none' ? 'on' : ''}">不标注</button>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function bindReadingPrefs() {
+  const f = $('#pref-font');
+  if (!f) return;
+  f.addEventListener('input', () => {
+    S.prefs.fontSize = +f.value;
+    savePrefs();
+    const v = $('#pref-font-val'); if (v) v.textContent = f.value + 'px';
+  });
+  const lh = $('#pref-lh');
+  lh.addEventListener('input', () => {
+    S.prefs.lineHeight = +lh.value;
+    savePrefs();
+    const v = $('#pref-lh-val'); if (v) v.textContent = Number(lh.value).toFixed(2);
+  });
+  $$('#pref-font-family [data-pref-font]').forEach((b) => b.addEventListener('click', () => {
+    S.prefs.fontFamily = b.dataset.prefFont === 'sans' ? 'sans' : 'serif';
+    savePrefs();
+    $$('#pref-font-family [data-pref-font]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  $$('#pref-width [data-pref-width]').forEach((b) => b.addEventListener('click', () => {
+    S.prefs.pageWidth = ['narrow', 'normal', 'wide'].includes(b.dataset.prefWidth) ? b.dataset.prefWidth : 'normal';
+    savePrefs();
+    $$('#pref-width [data-pref-width]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  $$('#pref-mode [data-pref-mode]').forEach((b) => b.addEventListener('click', () => {
+    S.prefs.mode = ['en', 'bi', 'zh'].includes(b.dataset.prefMode) ? b.dataset.prefMode : 'en';
+    savePrefs();
+    $$('#pref-mode [data-pref-mode]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  $$('#pref-beyond [data-pref-beyond]').forEach((b) => b.addEventListener('click', () => {
+    setBeyondState(b.dataset.prefBeyond);
+    $$('#pref-beyond [data-pref-beyond]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+}
+
+async function setBeyondPolicy(policy) {
+  const want = policy === 'disallow' ? 'disallow' : 'allow';
+  const cfg = (S.state && S.state.config) || {};
+  const cur = cfg.beyond_policy === 'disallow' ? 'disallow' : 'allow';
+  if (want === cur) return;
+  const apply = async () => {
+    try {
+      await api('/api/config', { beyond_policy: want });
+      await refreshState();
+      if (S.view === 'settings' && S.settingsTab === 'exam') renderSettings();
+      toast(want === 'disallow' ? '已设为「不允许超纲词」：翻译后会自动清理超纲词' : '已设为「允许超纲词」', 'success');
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  if (want !== 'disallow') { await apply(); return; }
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>不允许超纲词？</h3><button class="icon-btn" id="bp-x" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <p>选择「不允许超纲词」后，翻译完成后会自动让 AI 对照中文原文重写含超纲词的段落。请注意：</p>
+        <ul class="warn-list">
+          <li>会额外消耗 AI 调用费用（只重写命中的段落，不是整本重翻）</li>
+          <li>替换后的英文可能变得重复、平铺</li>
+          <li>可能损失一点原文语气和味道</li>
+        </ul>
+        <p class="hint">人名、地名、门派、功法、法宝和术语表里的专有名词不会被替换；AI 无法在不损害原意时也可以保留原词。已经翻译好的章节可以到阅读页点「清理超纲词」手动处理。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="bp-cancel">取消</button>
+        <button class="btn primary" id="bp-confirm">知道了，设为不允许</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#bp-x').onclick = close;
+  $('#bp-cancel').onclick = close;
+  $('#bp-confirm').onclick = async () => { close(); await apply(); };
+}
+
 function examTabHtml(st) {
   const cfg = st.config;
   const exams = st.exams || [];
+  const bp = cfg.beyond_policy === 'disallow' ? 'disallow' : 'allow';
   return `<section class="card">
     <h2>默认考纲</h2>
     <p class="hint">新导入的书默认使用这个考纲。翻译时 AI 会尽量只用考纲内的词；阅读时按这个考纲标出超纲词和目标词。每本书的考纲可以在书库的「翻译设置」里单独改。</p>
     <div class="exam-grid">${exams.map((e) => `<button class="exam-opt ${e.key === cfg.exam ? 'on' : ''}" data-exam="${e.key}"><b>${esc(e.name)}</b><span>${esc(e.desc)}</span></button>`).join('')}</div>
   </section>
   <section class="card">
+    <h2>超纲词处理</h2>
+    <p class="hint">翻译提示词对 AI 只是软约束，译文中仍可能残留超出考纲的词。选「允许」就只在阅读时标注；选「不允许」则在翻译完成后，自动让 AI 对照中文原文把超纲词改写成考纲内的表达。</p>
+    <div class="policy-grid">
+      <button class="policy-opt ${bp === 'allow' ? 'on' : ''}" data-beyond-policy="allow">
+        <span class="po-radio"></span>
+        <span class="po-main"><b>允许超纲词</b><span class="po-desc">照常翻译，阅读时标出超纲词，不额外调用 AI</span></span>
+      </button>
+      <button class="policy-opt ${bp === 'disallow' ? 'on' : ''}" data-beyond-policy="disallow">
+        <span class="po-radio"></span>
+        <span class="po-main"><b>不允许超纲词</b><span class="po-desc">翻译后自动重写含超纲词的段落（会额外消耗 AI 调用）</span></span>
+      </button>
+    </div>
+    <p class="hint">人名、地名、门派、功法、法宝和术语表里的专有名词固定不会被替换；每本书也可以在「翻译设置」里单独覆盖这个选项。</p>
+  </section>
+  <section class="card">
     <h2>阅读时的标注说明</h2>
     <div class="legend">
-      <div class="legend-row"><span class="legend-sample"><span class="w beyond">reluctantly</span><span class="gloss">不情愿地；勉强地</span></span><span class="legend-text"><b>超纲词</b>：不在考纲词表里，也不是高频基础词。后面直接带中文小注释，可以在阅读工具栏关掉注释。</span></div>
+      <div class="legend-row"><span class="legend-sample"><span class="w beyond">reluctantly</span><span class="gloss">不情愿地；勉强地</span></span><span class="legend-text"><b>超纲词</b>：不在考纲词表里，也不是高频基础词。后面直接带中文小注释，可在「设置 → 外观」里关掉超纲词标注或中文注释。</span></div>
       <div class="legend-row"><span class="legend-sample"><span class="w target">abandon</span></span><span class="legend-text"><b>目标词</b>：你这个考纲比低一级考试多出来的词，建议重点留意。</span></div>
       <div class="legend-row"><span class="legend-sample"><span class="legend-saved s-fuzzy">whispered</span></span><span class="legend-text"><b>生词本里的词</b>：黄 = 陌生，橙 = 模糊，绿 = 掌握，读到时会被高亮。</span></div>
     </div>
@@ -2631,6 +3446,52 @@ document.addEventListener('click', async (e) => {
 
   if (t.closest('#pop-close')) { hidePopup(); return; }
 
+  const ntab = t.closest('[data-notes-tab]');
+  if (ntab) {
+    const tab = ntab.dataset.notesTab === 'books' ? 'books' : 'excerpts';
+    if (S.view === 'notes') {
+      S.notesTab = tab;
+      const target = `#/notes/${tab}`;
+      if (location.hash === target) renderNotes(); else location.hash = target;
+    }
+    return;
+  }
+
+  // 弹窗里的「相关词组」→ 打开词组释义
+  const phBtn = t.closest('.phrase-chip');
+  if (phBtn) {
+    const cur = R.popup;
+    if (cur && cur.kind === 'word') {
+      openWordPopupData({
+        key: phBtn.dataset.phrase,
+        display: phBtn.dataset.display || phBtn.textContent,
+        sentence: cur.sentence,
+        start: +(phBtn.dataset.off || 0),
+        zhText: cur.zhText,
+        isPhrase: true,
+      });
+    }
+    return;
+  }
+
+  // 弹窗「原句」「英英释义」里的英文词也能点开查
+  const pwEl = t.closest('#word-pop .w');
+  if (pwEl) {
+    if (String(window.getSelection() || '').trim().length > 1) return;
+    const host = pwEl.closest('[data-ctx]');
+    const cur = R.popup;
+    const kind = host && host.dataset.kind;
+    openWordPopupData({
+      key: pwEl.dataset.w,
+      display: pwEl.textContent,
+      sentence: host ? host.dataset.ctx : '',
+      start: +(pwEl.dataset.off || 0),
+      zhText: kind === 'def' ? '' : (cur && cur.zhText) || '',
+      noPos: kind === 'def',
+    });
+    return;
+  }
+
   // 首页「继续阅读」卡片
   const contCard = t.closest('.cont-card[data-cont-id]');
   if (contCard) {
@@ -2712,15 +3573,7 @@ document.addEventListener('click', async (e) => {
 
   // 阅读模式切换
   const modeBtn = t.closest('#mode-seg [data-mode]');
-  if (modeBtn) {
-    if (S.prefs.mode !== modeBtn.dataset.mode) {
-      S.prefs.mode = modeBtn.dataset.mode;
-      savePrefs();
-      R.zhState = new Map();
-      renderReader(true);
-    }
-    return;
-  }
+  if (modeBtn) { setReadingMode(modeBtn.dataset.mode); return; }
 
   // AI 服务商预设
   const provBtn = t.closest('.prov[data-prov]');
@@ -2737,6 +3590,17 @@ document.addEventListener('click', async (e) => {
   if (filterBtn) { V.filter = filterBtn.dataset.filter; renderVocab(); return; }
 
   // 默认考纲
+  const themeBtn = t.closest('[data-theme-set]');
+  if (themeBtn) {
+    const v = ['light', 'dark', 'system'].includes(themeBtn.dataset.themeSet) ? themeBtn.dataset.themeSet : 'light';
+    S.prefs.theme = v;
+    savePrefs();
+    initTheme();
+    if (S.view === 'settings' && S.settingsTab === 'appearance') renderSettings();
+    return;
+  }
+  const beyondBtn = t.closest('[data-beyond-policy]');
+  if (beyondBtn) { setBeyondPolicy(beyondBtn.dataset.beyondPolicy); return; }
   const examBtn = t.closest('.exam-opt[data-exam]');
   if (examBtn) {
     try {
@@ -2807,7 +3671,14 @@ document.addEventListener('click', async (e) => {
     else if (act === 'vocab-del') {
       const card = actEl.closest('.vocab-card');
       if (card) deleteVocab(card.dataset.word);
-    } else if (act === 'review-start') startReview();
+    } else if (act === 'note-edit') {
+      const ent = findNote(actEl.dataset.nid);
+      if (ent) openNoteEditor(ent);
+    } else if (act === 'note-del') deleteNoteById(actEl.dataset.nid);
+    else if (act === 'note-jump') jumpToNote(actEl.dataset.nid);
+    else if (act === 'booknote-edit') openBookNoteEditor(actEl.dataset.bid, actEl.dataset.title || '');
+    else if (act === 'booknote-del') deleteBookNote(actEl.dataset.bid);
+    else if (act === 'review-start') startReview();
     else if (act === 'rv-reveal') { if (V.review) { V.review.revealed = true; renderReview(); } }
     else if (act === 'rv-close') closeReview();
     return;
@@ -2864,6 +3735,10 @@ document.addEventListener('click', async (e) => {
     case 'tr-all':
       if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
       startTranslate(R.bookId, { mode: 'remaining' });
+      break;
+    case 'cleanup-chapter':
+      if (isOrigBook()) break;
+      startTranslate(R.bookId, { mode: 'cleanup', chapters: [R.idx] });
       break;
     case 'online-refresh':
       (async () => {
@@ -2995,6 +3870,10 @@ async function route() {
     await showReader(parts[1], parts[2] !== undefined ? parseInt(parts[2], 10) : 0);
   } else if (h === 'library') {
     await showLibrary();
+  } else if (h === 'notes' || h === 'notes/excerpts') {
+    await showNotes('excerpts');
+  } else if (h === 'notes/books') {
+    await showNotes('books');
   } else if (h === 'vocab') {
     await showVocab();
   } else if (h === 'stats' || h === 'vocab/stats') {
@@ -3016,8 +3895,6 @@ async function route() {
   if (window.novelDesktop) document.body.classList.add('desktop');
   applyReaderVars();
   initTheme();
-  const tb = $('#theme-btn');
-  if (tb) tb.onclick = () => { S.prefs.theme = S.prefs.theme === 'dark' ? 'light' : 'dark'; savePrefs(); initTheme(); };
   window.addEventListener('hashchange', route);
   try {
     await refreshState();

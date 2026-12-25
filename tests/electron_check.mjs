@@ -107,18 +107,20 @@ async function main() {
     check(`自定义标题栏高度 ${rb.h}px，右侧为系统窗口按钮留白 ${rb.rightPad}`, rb.h === 44 && rb.top === 0 && rb.rightPad === '152px', JSON.stringify(rb));
     await shot('e01-desktop-library.png');
 
-    // 切深色主题（同时触发 setTitleBarOverlay IPC）
-    await ev(`document.querySelector('#theme-btn').click()`);
+    // 切深色主题（设置 → 外观，同时触发 setTitleBarOverlay IPC）
+    await ev(`location.hash = '#/settings/appearance'`);
+    await waitFor(`!!document.querySelector('[data-theme-set="dark"]')`, 5000, 'appearance');
+    await ev(`document.querySelector('[data-theme-set="dark"]').click()`);
     await sleep(350);
-    check('深色主题切换 + 标题栏叠加层更新 IPC 无报错', (await ev(`document.documentElement.dataset.theme`)) === 'dark');
-    await shot('e02-desktop-library-dark.png');
-    await ev(`document.querySelector('#theme-btn').click()`);
+    check('设置 → 外观切深色主题 + 标题栏叠加层更新 IPC 无报错', (await ev(`document.documentElement.dataset.theme`)) === 'dark');
+    await shot('e02-desktop-settings-dark.png');
+    await ev(`document.querySelector('[data-theme-set="light"]').click()`);
     await sleep(200);
 
     // 设置页：二级目录 + AI 服务商 + 关于 + 存储
     await ev(`location.hash = '#/settings'`);
     await waitFor(`!!document.querySelector('#svc-add')`, 5000, 'settings');
-    check('设置二级目录 4 项，默认进「模型服务」页', await ev(`document.querySelectorAll('.subnav-item').length === 4 && document.querySelector('.subnav-item.on').innerText.includes('模型服务')`));
+    check('设置二级目录 6 项，默认进「模型服务」页', await ev(`document.querySelectorAll('.subnav-item').length === 6 && document.querySelector('.subnav-item.on').innerText.includes('模型服务')`));
     await ev(`document.querySelector('#svc-add').click()`);
     await waitFor(`!!document.querySelector('#svc-base')`, 5000, 'service form');
     check('模型服务表单：8 个服务商预设 +「获取密钥」外链（新窗口打开）', await ev(`document.querySelectorAll('.prov[data-prov]').length === 8 && document.querySelector('#key-link').target === '_blank'`));

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """测试用的假 OpenAI 兼容接口。用法: python tests/mock_ai.py <port> [key]"""
 import json
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -8,7 +9,7 @@ from urllib.parse import parse_qs, urlparse
 KEY = sys.argv[2] if len(sys.argv) > 2 else "test-key"
 
 TEMPLATES = [
-    "Lin Feng held the old logbook and whispered reluctantly. The System gave him a vivid task, and he could not abandon it.",
+    "After all, Lin Feng held the old logbook and whispered reluctantly. The System gave him a vivid task, and he could not abandon it.",
     "A faint golden light shone over the quiet mountain. He stared at the floating words and took a deep breath.",
     "The wind moved through the trees. Somewhere in the distance, a calm voice called his name.",
 ]
@@ -134,6 +135,17 @@ class H(BaseHTTPRequestHandler):
                 base = TEMPLATES[p["id"] % len(TEMPLATES)]
                 out.append({"id": p["id"], "en": base + " (" + p["zh"][:16] + ")"})
             content = json.dumps({"title_en": "Chapter: " + payload["chapter_title"], "paragraphs": out}, ensure_ascii=False)
+        elif "英文分级读物编辑" in sys_msg:
+            payload = json.loads(user_msg[user_msg.index("```json") + 7: user_msg.rindex("```")].strip())
+            rep = {"logbook": "diary", "reluctantly": "unwillingly"}
+            out = []
+            for p in payload["paragraphs"]:
+                en = p.get("en") or ""
+                for w in p.get("beyond_words") or []:
+                    if w in rep:
+                        en = re.sub(r"\b" + re.escape(w) + r"\b", rep[w], en, flags=re.I)
+                out.append({"id": p["id"], "en": en})
+            content = json.dumps({"paragraphs": out}, ensure_ascii=False)
         elif "只回复两个字母" in user_msg:
             content = "OK"
         elif "点开的词是" in user_msg:

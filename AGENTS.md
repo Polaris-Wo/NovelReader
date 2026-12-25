@@ -17,9 +17,9 @@
 | `ai.py` | OpenAI 兼容接口：`chat()`（错误友好化）、`normalize_url()`、`translation_messages()` + `parse_translation_response()`（JSON 解析容错）、`explain_messages()`、`list_models()` + `models_url()`（同步模型） |
 | `importer.py` | `parse_txt/parse_md/parse_epub/parse_upload`、`split_text_into_chapters`（0 个章节标题→按长度切；≥1 个→按「第X章」标题分章）、`extract_article()`（网页正文）、`decode_bytes` |
 | `online.py` | 公版书库：`search_wikisource/fetch_wikisource/wikisource_subpages/fetch_wikisource_chapter`、`search_gutenberg/gutenberg_detail/fetch_gutenberg/parse_gutenberg_text`。地址可用环境变量覆盖（测试用）：`NOVELREADER_WIKISOURCE_API`、`NOVELREADER_GUTENBERG_BASE`、`NOVELREADER_RELEASES_API` |
-| `dict_service.py` | `Dictionary.lookup(word, exam)`（ECDICT sqlite：音标/中英释义/tag/frq/bnc/exchange 词形还原/collins/oxford）；`EXAMS` 考纲定义（tags / lower / target / hint）；`make_gloss()` |
-| `static/index.html` | 外壳：`.titlebar`、左侧 `.rail`（首页 `#/`、书库 `#/library`、生词本 `#/vocab`、设置 `#/settings`、主题按钮）、`#app`、`#word-pop`、`#sel-chip`、`#modal-root`、`#toast-root` |
-| `static/app.js` | 全部前端逻辑（单文件，约 2800 行）：状态 `S`（全局/偏好）、`R`（阅读器）、`V`（生词本）；路由 `route()`（hash）；视图 `showHome/showLibrary/showReader/showVocab/showSettings`；阅读器 `renderReaderShell/renderReader/renderToc/renderChapterArea/renderEnTokens/showWordPopup`；TTS `ttsSpeakList/ttsChapter/ttsStop`；全屏 `toggleFullscreen()`（body.fs）；`checkUpdate()`；全局点击分发（`[data-act]`、`[data-fam]`、`.w`、`.search-item`、`.add-option`…）。**所有拼进 innerHTML 的动态文本必须过 `esc()`** |
+| `dict_service.py` | `Dictionary.lookup(word, exam)`（ECDICT sqlite：音标/中英释义/tag/frq/bnc/exchange 词形还原/collins/oxford；词组 key 含空格，返回 `phrase:true`、`level:"phrase"`）；`EXAMS` 考纲定义（tags / lower / target / hint）；`make_gloss()` |
+| `static/index.html` | 外壳：`.titlebar`、左侧 `.rail`（首页 `#/`、书库 `#/library`、读书笔记 `#/notes`、生词本 `#/vocab`，设置 `#/settings` 在底部）、`#app`、`#word-pop`、`#sel-chip`、`#modal-root`、`#toast-root` |
+| `static/app.js` | 全部前端逻辑（单文件）：状态 `S`（全局/偏好）/`R`（阅读器）/`V`（生词本）；路由 `route()`（hash）；视图 `showHome/showLibrary/showNotes/showReader/showVocab/showSettings`；阅读器 `renderReaderShell/renderReader/renderToc/renderChapterArea/renderEnTokens/showWordPopup`；选词浮动条 `#sel-chip`（记笔记 / 查词组 / AI 解析）；读书笔记 `showNotes/renderNotes/mdToHtml/openNoteEditor/openBookNoteEditor`；超纲词清理按钮 / 任务卡片；TTS `ttsSpeakList/ttsChapter/ttsStop`；全屏 `toggleFullscreen()`（body.fs）；`checkUpdate()`；全局点击分发（`[data-act]`、`[data-fam]`、`.w`、`.search-item`、`.add-option`…）。**所有拼进 innerHTML 的动态文本必须过 `esc()`** |
 | `static/style.css` | 全部样式（CSS 变量主题、响应式）；历史更新以 `/* v1.x 新增 */` 区块追加在末尾 |
 | `installer.iss` | Inno Setup 6 脚本：`MyAppVersion`、`VersionInfoVersion`、`AppId={{8E3B7A36-…}`；`[Code]` 里有：探测上次安装位置 `DetectPreviousRoot()`（注册表 InstallLocation → 桌面快捷方式「小说精读器.lnk」）、`KillOrphanServers()`（清理残留 python server.py，否则词典被占用覆盖失败）、迁移旧数据 `MigrateData()`（%APPDATA%\NovelReader\data 与旧安装 data → 新 `data`，只补缺不覆盖）、向导自定义页选「上级文件夹」、`/PARENT=` 参数 |
 | `tools/build_dict.py` | `ecdict.csv` → `data/dictionary.sqlite`（`python tools/build_dict.py <csv> data/dictionary.sqlite`）；`tools/make_icon.py` 生成图标；`tools/ChineseSimplified.isl` Inno 中文语言包 |
@@ -32,18 +32,21 @@
 
 - **数据目录解析（main.js `loadDataDir()`）**：`NOVELREADER_DATA` 环境变量 > `%APPDATA%\NovelReader\storage.json`（设置里改过位置才有，`{"data_dir": "..."}`）> 安装版布局（exe 在 `<A>\app\` 下时用同级 `<A>\data`）> `%APPDATA%\NovelReader\data`
 - `%APPDATA%\NovelReader\` 另有：`window.json`（窗口位置）、`server.log`、Electron 自身的 Cache
-- **`config.json`（数据目录内）**：`{"exam": "cet4", "active_service": "s…", "services": [{"id","name","provider","base_url","api_key","model","models":[…],"temperature","timeout","created_at","updated_at"}]}`。旧格式 `{"api": {...}}` 在 `_normalize_config()` 里迁移成 id 固定为 `s_migrated` 的服务；`/api/config` 仍兼容旧 `api` 写法
+- 超纲词清理：`server.find_beyond_words()` / `find_beyond_tokens()` 按与前端 `renderEnTokens` 相同的专有名词规则扫描，跳过术语表里的词；`clean_chapter()` 把「中文原文 + 当前英文 + 超纲词列表」交给 `ai.rewrite_messages()`，只接受让超纲词数量减少的改写；`mode:"cleanup"` 任务手动清理，`beyond_policy=disallow` 时翻译 `run_job` 末尾自动清理刚翻译的章节。
+- **`config.json`（数据目录内）**：`{"exam": "cet4", "active_service": "s…", "services": [{"id","name","provider","base_url","api_key","model","models":[…],"temperature","timeout","created_at","updated_at"}]}`。旧格式 `{"api": {...}}` 在 `_normalize_config()` 里迁移成 id 固定为 `s_migrated` 的服务；`/api/config` 仍兼容旧 `api` 写法（配置里另有 `beyond_policy: allow|disallow`：`disallow` 时翻译后自动清理超纲词；书籍 JSON 可写 `beyond_policy` 覆盖全局，空/缺省=跟随全局）
 - **`books/<book_id>.json`**：`{"id":"b…","title","author","lang":"zh|en","source_type","exam","glossary","service_id","created_at","updated_at","last_chapter","last_scroll","last_read_at","chapters":[{"index","title","paragraphs":[中文或英文原文],"en":[English]|null,"en_title"}]}`。`lang=="en"`（Gutenberg 原版）时 `paragraphs` 即英文正文、不翻译；`chapters[].en` 与 `paragraphs` 等长、按段对齐（翻译失败的段为 `null`）
 - **`vocab.json`**：`[{word, display, phonetic, translation, tags[], tag_names[], context_en, context_zh, book_id, book_title, chapter, familiarity:"new|fuzzy|known", added_at, updated_at, review_count, wrong_count}]`
 - **`stats.json`**：`{"total_clicks", "lookups": {word: {word, display, count, first, last, saved, daily:{date:count}}}, "daily": {date: {clicks, added}}, "reading": {"total": sec, "daily": {date: sec}, "books": {book_id: sec}}}`
+- **`notes.json`**：`{"items": [{id, book_id, book_title, chapter, chapter_title, para, quote_en, quote_zh, note, created_at, updated_at}], "books": {book_id: {book_id, book_title, content, updated_at}}}`（`note`/`content` 为 Markdown）
 
 ## 关键 API（server.py /api/*）
 
 - 状态/配置：`GET /api/state`（config 公开版、books 摘要、vocab_count、active_job、dict_count、data_dir、app_version）、`POST /api/config`（exam、旧式 api）、`POST /api/services/save|delete|active`、`POST /api/test_api {service_id?, base_url, model, api_key?}`、`POST /api/services/sync_models {service_id?, base_url, api_key?}`
 - 导入：`POST /api/import {files:[{name,path,data_b64}]}`（txt/md/epub，多 md 合并）、`POST /api/import_text {title,text}`、`POST /api/import_url {url,title?}`、`POST /api/book/<id>/append {text?|files?}`（追更：按标题/正文首段去重后追加，返回 added/skipped/added_titles）
-- 书：`GET /api/book/<id>`、`POST /api/book/<id>/update {title,exam,glossary,service_id}`、`POST /api/book/<id>/delete`、`GET /api/book/<id>/chapter/<n>`、`POST /api/book/<id>/translate {mode:"list|from|remaining|all", chapters, start, count, force, service_id?}`（全局同时只允许一个翻译任务 `ACTIVE_JOB`）、`POST /api/book/<id>/cancel`、`GET /api/book/<id>/job`、`POST /api/book/<id>/progress {chapter, scroll}`
+- 书：`GET /api/book/<id>`、`POST /api/book/<id>/update {title,exam,glossary,service_id,beyond_policy}`、`POST /api/book/<id>/delete`、`GET /api/book/<id>/chapter/<n>`、`POST /api/book/<id>/translate {mode:"list|from|remaining|all|cleanup", chapters, start, count, force, service_id?}`（`mode:"cleanup"` 只清理超纲词；全局同时只允许一个任务 `ACTIVE_JOB`）、`POST /api/book/<id>/cancel`、`GET /api/book/<id>/job`、`POST /api/book/<id>/progress {chapter, scroll}`
 - 词典/讲解：`POST /api/dict {words[], exam}`、`POST /api/explain {kind:"word|sentence", word?, sentence, exam, service_id?}`（内存缓存 `EXPLAIN_CACHE`）
 - 生词/统计：`GET /api/vocab`、`POST /api/vocab {action:"add|update|delete", word, familiarity?, review?, context_*…}`、`POST /api/stats/lookup {word, display}`、`POST /api/stats/reading {seconds, book_id}`、`GET /api/stats`（含 `top: {all, 30d, 7d}` 排行、`recent`、`daily`(14 天, 含 seconds)、`reading`、`vocab`、`streak_days`）
+- 读书笔记：`GET /api/notes`（`items` + `book_notes` + `books`）、`POST /api/notes {action:"add|update|delete|save_book|delete_book", …}`
 - 公版书库：`POST /api/online/search {query, source:"all|wikisource|gutenberg"}`、`POST /api/online/add {source, id}`（维基多回作品异步：返回 `async:true, job`）、`GET /api/online/job/<book_id>`
 - 其他：`POST /api/search {query, limit}`（书库全文搜索，中英/标题/书名）、`GET /api/storage`（占用空间）、`GET /api/check_update`（查 GitHub 最新 Release：`{ok, current, latest, has_update, name, html_url, releases_url, notes, published_at, asset}`）
 
@@ -51,7 +54,7 @@
 
 - 路由：`#/`（首页总览）、`#/home/overview`、`#/home/stats`、`#/library`、`#/book/<id>/<idx>`、`#/vocab`、`#/settings/ai|exam|storage|about`；旧 `#/vocab/stats` 兼容到首页统计
 - `S.view`：`home | library | reader | vocab | settings`；`updateNav()` 里 reader 归到「书库」高亮
-- 读者偏好 `S.prefs`（localStorage `nr_prefs`）：`theme, fontSize, lineHeight, fontFamily("serif|sans"), pageWidth("narrow|normal|wide"), mode("en|bi|zh"), showGloss, tocOpen`；`applyReaderVars()` 写 CSS 变量 `--reader-font/--reader-lh/--reader-font-family/--chapter-max`
+- 读者偏好 `S.prefs`（localStorage `nr_prefs`）：`theme("light|dark|system"), fontSize, lineHeight, fontFamily("serif|sans"), pageWidth("narrow|normal|wide"), mode("en|bi|zh"), showGloss, markBeyond, tocOpen`（设置→阅读偏好可改阅读默认偏好，设置→外观只放主题；阅读器 Aa 快捷调字号/行距/字体/版心/模式/超纲词标注与注释）；`applyReaderVars()` 写 CSS 变量 `--reader-font/--reader-lh/--reader-font-family/--chapter-max`
 - 弹窗：`#word-pop`（单词/句子）、`#reader-pop`（Aa 外观）、`#modal-root`（通用 modal，样式 `.modal-mask>.modal`）；点外面关闭用 `composedPath()` 判断（弹窗内容重绘后 target 会脱离 DOM）
 - 图标：`ICONS` 对象 + `ic(name, size?)` 返回 `<svg>` 字符串
 - 动态渲染模板里写正则/反斜杠注意：模板字符串内 `\d` 会变成 `d`，写 `\\d`

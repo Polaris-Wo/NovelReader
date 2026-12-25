@@ -74,6 +74,20 @@ TAG_ORDER = ["zk", "gk", "cet4", "cet6", "ky", "ielts", "toefl", "gre"]
 BASIC_FREQ = 2500          # 词频排名前 2500 视为基础词，不算超纲
 _POS_RE = re.compile(r"^(?:[a-z]{1,5}\.\s*)+", re.I)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_CONTRACTION_SPECIAL = {"won't": "will", "can't": "can", "shan't": "shall"}
+_CONTRACTION_RE = re.compile(r"^([a-z]+)'(?:s|re|ve|ll|d|m)$")
+
+
+def _contraction_base(w: str):
+    """couldn't → could；wasn't → was；it's → it；返回 (base, 是否缩略形式)。"""
+    if "'" not in w:
+        return None, False
+    if w.endswith("n't"):
+        return _CONTRACTION_SPECIAL.get(w, w[:-3]), True
+    m = _CONTRACTION_RE.match(w)
+    if m:
+        return m.group(1), True
+    return None, False
 
 
 def _clean_multiline(text: str) -> str:
@@ -126,35 +140,58 @@ class Dictionary:
         return self._conn().execute("SELECT COUNT(*) FROM dict").fetchone()[0]
 
     def lookup(self, raw_word: str, exam_key: str) -> dict:
-        w = (raw_word or "").strip().lower()
+        w = re.sub(r"\s+", " ", (raw_word or "").strip().lower().replace("’", "'"))
         exam = EXAMS.get(exam_key) or EXAMS["cet4"]
+        is_phrase = " " in w
         row = self._row(w)
         lemma = None
-        if row is not None:
-            for part in (row["exchange"] or "").split("/"):
-                if part.startswith("0:"):
-                    lemma = part[2:].strip().lower()
-                    break
+        is_contraction = False
+        if is_phrase:
+            lemma = None
         else:
-            lemma = self._lemma(w)
+            if row is not None:
+                for part in (row["exchange"] or "").split("/"):
+                    if part.startswith("0:"):
+                        lemma = part[2:].strip().lower()
+                        break
+            # 行里没写原形时，再查 forms 表（was → be 等；之前只在查不到整行时才查）
+            if not lemma:
+                lemma = self._lemma(w)
+            # 缩略形式（couldn't / wasn't / it's …）：按展开后的词判定难度
+            if not lemma:
+                cb, is_c = _contraction_base(w)
+                if is_c and cb and cb != w:
+                    is_contraction = True
+                    lemma = self._lemma(cb)
+                    if not lemma:
+                        rb = self._row(cb)
+                        if rb is not None:
+                            for part in (rb["exchange"] or "").split("/"):
+                                if part.startswith("0:"):
+                                    lemma = part[2:].strip().lower()
+                                    break
+                    if not lemma:
+                        lemma = cb
 
         base = row
         if lemma and lemma != w:
             base = self._row(lemma) or row
 
         if base is None and row is None:
-            return {"word": w, "found": False, "level": "unknown", "target": False,
+            return {"word": w, "found": False, "phrase": is_phrase, "level": "unknown", "target": False,
                     "tags": [], "tag_names": [], "lemma": None, "phonetic": "",
                     "translation": "", "definition": "", "gloss": "", "frq": 0}
 
+        # 缩略形式优先用自己那一行的释义（couldn't → (=could not)不能），普通词形变化优先用原形释义
+        tr_order = (row, base) if is_contraction else (base, row)
         tr = ""
-        for r in (base, row):
+        for r in tr_order:
             if r is not None and (r["translation"] or "").strip():
                 # ECDICT 的释义里词性分行是字面量的 \n（反斜杠+n），统一转成真实换行
                 tr = _clean_multiline(r["translation"])
                 break
         definition = ""
-        for r in (base, row):
+        for r in tr_order:
             if r is not None and (r["definition"] or "").strip():
                 definition = _clean_multiline(r["definition"])
                 break
@@ -178,7 +215,9 @@ class Dictionary:
         in_syllabus = bool(tagset & allowed)
         is_target = bool(tagset & target_tags) and not bool(tagset & lower)
         is_basic = (0 < frq <= BASIC_FREQ) or oxford
-        if in_syllabus or is_basic:
+        if is_phrase:
+            level = "phrase"
+        elif in_syllabus or is_basic:
             level = "in"
         elif tr:
             level = "beyond"
@@ -188,7 +227,8 @@ class Dictionary:
         return {
             "word": w,
             "found": True,
-            "lemma": lemma if lemma and lemma != w else None,
+            "phrase": is_phrase,
+            "lemma": None if is_contraction else (lemma if lemma and lemma != w else None),
             "phonetic": phonetic,
             "translation": tr,
             "definition": definition,

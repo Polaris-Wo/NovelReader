@@ -116,7 +116,8 @@ async function main() {
     // 3) 打开首页（默认首页）→ 再切到书库
     await cdp.send('Page.navigate', { url: base + '/' });
     await waitFor(`!!document.querySelector('.home-head') && !!document.querySelector('#online-search')`, 15000, 'home');
-    check('首页：问候语 + 公版书库搜索框 + 导航 4 项（首页/书库/生词本/设置）', await ev(`document.querySelectorAll('#rail [data-nav]').length === 4 && document.querySelector('#rail [data-nav="home"]').classList.contains('active') && !!document.querySelector('#online-search-btn') && document.body.innerText.includes('阅读总览')`));
+    const navOrder = await ev(`[...document.querySelectorAll('#rail [data-nav]')].map((a) => a.dataset.nav).join(',')`);
+    check(`首页：问候语 + 公版书库搜索框 + 导航 5 项（${navOrder}），设置在左下角、主题按钮已移入设置、生词本无角标`, navOrder === 'home,library,notes,vocab,settings' && await ev(`document.querySelector('#rail [data-nav="home"]').classList.contains('active') && !!document.querySelector('#online-search-btn') && document.querySelector('#rail .rail-spacer + [data-nav="settings"]') !== null && !document.querySelector('#theme-btn') && !document.querySelector('#vocab-badge')`));
     check('首页空状态：4 个总览卡片 + 空书架提示 + 快捷入口', await ev(`document.querySelectorAll('.stats-grid .stat-card').length === 4 && !!document.querySelector('.cont-empty') && document.querySelectorAll('.quick-card').length === 4`));
     await shot('00-home-empty.png');
     await ev(`location.hash = '#/library'`);
@@ -127,7 +128,7 @@ async function main() {
     // 4) 设置页（模型服务）：添加服务 → 测试连接 → 保存 → 再添加一个 → 删除
     await ev(`location.hash = '#/settings'`);
     await waitFor(`!!document.querySelector('#svc-add')`, 8000, 'settings page');
-    check('设置页二级目录（模型服务 / 考纲 / 存储 / 关于）', await ev(`document.querySelectorAll('.subnav .subnav-item').length === 4 && document.querySelector('.subnav-item.on').innerText.includes('模型服务')`));
+    check('设置页二级目录（模型服务 / 考纲 / 阅读偏好 / 外观 / 存储 / 关于）', await ev(`document.querySelectorAll('.subnav .subnav-item').length === 6 && [...document.querySelectorAll('.subnav-item')].map((x) => x.innerText.trim()).join('/') === '模型服务/考纲/阅读偏好/外观/存储/关于' && document.querySelector('.subnav-item.on').innerText.includes('模型服务')`));
     check('未配置时显示空状态与「添加模型服务」按钮', await ev(`!!document.querySelector('.svc-empty') && document.querySelectorAll('.svc-card').length === 0`));
     await shot('02-settings-services-empty.png');
     await ev(`document.querySelector('#svc-add').click()`);
@@ -196,10 +197,68 @@ async function main() {
     // 考纲单独一页：默认考纲选四级
     await ev(`location.hash = '#/settings/exam'`);
     await waitFor(`!!document.querySelector('.exam-opt[data-exam="cet4"]')`, 6000, 'exam page');
-    check('考纲页面：6 个考纲 + 标注说明', await ev(`document.querySelectorAll('.exam-opt').length === 6 && !!document.querySelector('.legend')`));
+    check('考纲页面：6 个考纲 + 标注说明', await ev(`document.querySelectorAll('.exam-opt[data-exam]').length === 6 && !!document.querySelector('.legend')`));
+    const bpInit = await ev(`({ n: document.querySelectorAll('[data-beyond-policy]').length, on: (document.querySelector('[data-beyond-policy].on') || {}).dataset ? document.querySelector('[data-beyond-policy].on').dataset.beyondPolicy : '' })`);
+    check('考纲页面：超纲词只有「允许 / 不允许」两档，默认允许', bpInit.n === 2 && bpInit.on === 'allow', JSON.stringify(bpInit));
     await shot('02d-settings-exam.png');
     await ev(`document.querySelector('.exam-opt[data-exam="cet4"]').click()`);
     await sleep(400);
+    await ev(`document.querySelector('[data-beyond-policy="disallow"]').click()`);
+    await waitFor(`!!document.querySelector('#bp-confirm')`, 4000, 'beyond warning modal');
+    const bpWarn = await ev(`document.querySelector('.modal-body').innerText`);
+    check('选「不允许超纲词」弹出副作用提示（额外 AI 费用 / 重复平铺 / 损失语气）', bpWarn.includes('额外消耗 AI 调用费用') && bpWarn.includes('重复、平铺') && bpWarn.includes('原文语气'), bpWarn.slice(0, 140));
+    await shot('02d1-beyond-warning.png');
+    await ev(`document.querySelector('#bp-confirm').click()`);
+    await waitFor(`document.querySelector('[data-beyond-policy="disallow"]').classList.contains('on')`, 5000, 'beyond policy disallow');
+    check('确认后保存「不允许超纲词」', (await (await fetch(base + '/api/state')).json()).config.beyond_policy === 'disallow');
+    await ev(`document.querySelector('[data-beyond-policy="allow"]').click()`);
+    await waitFor(`document.querySelector('[data-beyond-policy="allow"]').classList.contains('on')`, 5000, 'beyond policy allow');
+    check('可切回「允许超纲词」', (await (await fetch(base + '/api/state')).json()).config.beyond_policy === 'allow');
+
+    // 外观：主题（日间 / 夜间 / 跟随系统）
+    await ev(`location.hash = '#/settings/appearance'`);
+    await waitFor(`!!document.querySelector('[data-theme-set="light"]')`, 6000, 'appearance page');
+    const thInit = await ev(`({ n: document.querySelectorAll('[data-theme-set]').length, on: document.querySelector('[data-theme-set].on').dataset.themeSet })`);
+    check('设置 → 外观：日间 / 夜间 / 跟随系统 3 个主题选项', thInit.n === 3 && thInit.on === 'light', JSON.stringify(thInit));
+    await ev(`document.querySelector('[data-theme-set="system"]').click()`);
+    await sleep(150);
+    check('主题「跟随系统」可选', await ev(`['light','dark'].includes(document.documentElement.dataset.theme)`));
+    await ev(`document.querySelector('[data-theme-set="light"]').click()`);
+    await sleep(100);
+    await shot('02e0-settings-appearance.png');
+    check('阅读偏好已从外观拆出，外观页只保留主题设置', await ev(`!document.querySelector('#pref-font') && document.querySelectorAll('[data-theme-set]').length === 3`));
+
+    // 阅读偏好单独一页：字号 / 行距 / 字体 / 版心 / 默认模式 / 超纲词
+    await ev(`location.hash = '#/settings/reading'`);
+    await waitFor(`!!document.querySelector('#pref-font')`, 6000, 'reading prefs page');
+    const prefUi = await ev(`({ font: !!document.querySelector('#pref-font'), lh: !!document.querySelector('#pref-lh'), fam: document.querySelectorAll('#pref-font-family [data-pref-font]').length, width: document.querySelectorAll('#pref-width [data-pref-width]').length, mode: document.querySelectorAll('#pref-mode [data-pref-mode]').length, beyond: document.querySelectorAll('#pref-beyond [data-pref-beyond]').length, beyondOn: (document.querySelector('#pref-beyond .on') || {dataset:{}}).dataset.prefBeyond || '' })`);
+    check('设置 → 阅读偏好：字号 / 行距 / 字体 / 版心 / 默认模式 / 超纲词三档（标注+注释 / 仅标注 / 不标注）', prefUi.font && prefUi.lh && prefUi.fam === 2 && prefUi.width === 3 && prefUi.mode === 3 && prefUi.beyond === 3 && prefUi.beyondOn === 'both', JSON.stringify(prefUi));
+    await shot('02e0b-settings-reading.png');
+    await setVal('#pref-font', '22');
+    await sleep(80);
+    const prefFont = await ev(`({ v: document.querySelector('#pref-font-val').textContent, css: getComputedStyle(document.documentElement).getPropertyValue('--reader-font').trim() })`);
+    check('阅读偏好调字号立即生效（22px）', prefFont.v === '22px' && prefFont.css === '22px', JSON.stringify(prefFont));
+    await setVal('#pref-font', '20');
+    await ev(`document.querySelector('#pref-font-family [data-pref-font="sans"]').click()`);
+    await sleep(60);
+    check('阅读偏好切换字体（无衬线）生效', await ev(`getComputedStyle(document.documentElement).getPropertyValue('--reader-font-family').includes('sans')`));
+    await ev(`document.querySelector('#pref-font-family [data-pref-font="serif"]').click()`);
+    await ev(`document.querySelector('#pref-width [data-pref-width="wide"]').click()`);
+    await sleep(60);
+    check('阅读偏好切换版心（宽）生效', await ev(`getComputedStyle(document.documentElement).getPropertyValue('--chapter-max').trim() === '960px'`));
+    await ev(`document.querySelector('#pref-width [data-pref-width="normal"]').click()`);
+    await ev(`document.querySelector('#pref-mode [data-pref-mode="bi"]').click()`);
+    await sleep(60);
+    check('阅读偏好切换默认阅读模式（双语对照）', await ev(`document.querySelector('#pref-mode [data-pref-mode="bi"]').classList.contains('on')`));
+    await ev(`document.querySelector('#pref-mode [data-pref-mode="en"]').click()`);
+    await ev(`document.querySelector('#pref-beyond [data-pref-beyond="mark"]').click()`);
+    await sleep(60);
+    check('阅读偏好选「仅标注」→ 保留虚线下划线、不显示中文注释', await ev(`(() => { const p = JSON.parse(localStorage.getItem('nr_prefs')); return p.markBeyond === true && p.showGloss === false && document.querySelector('#pref-beyond [data-pref-beyond="mark"]').classList.contains('on'); })()`));
+    await ev(`document.querySelector('#pref-beyond [data-pref-beyond="none"]').click()`);
+    await sleep(60);
+    check('阅读偏好选「不标注」→ 超纲词标注和注释都关闭', await ev(`(() => { const p = JSON.parse(localStorage.getItem('nr_prefs')); return p.markBeyond === false && p.showGloss === false && document.querySelector('#pref-beyond [data-pref-beyond="none"]').classList.contains('on'); })()`));
+    await ev(`document.querySelector('#pref-beyond [data-pref-beyond="both"]').click()`);
+    await sleep(60);
 
     // 4.5) 设置 → 关于：版本号 + 检查更新（GitHub 最新 Release）
     await ev(`location.hash = '#/settings/about'`);
@@ -224,6 +283,11 @@ async function main() {
     const imp = await (await fetch(base + '/api/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ files: payloadFiles }) })).json();
     check('导入 md 章节成书', imp.book && imp.book.chapter_count >= 3, JSON.stringify(imp).slice(0, 200));
     const bookId = imp.book.id;
+    const bookBeforeAppend = await (await fetch(`${base}/api/book/${bookId}`)).json();
+    const existingTitles = new Set((bookBeforeAppend.book.chapters || []).map((c) => String(c.title || '').trim()));
+    const incomingTitles = ['第一章 穿越', '第六章 追更新章'];
+    const expectAdded = incomingTitles.filter((t) => !existingTitles.has(t)).length;   // 书里已有同名章节则跳过
+    const expectChapters = bookBeforeAppend.book.chapter_count + expectAdded;
     const ch0 = await (await fetch(`${base}/api/book/${bookId}/chapter/0`)).json();
 
     // 6) 书库页
@@ -238,12 +302,13 @@ async function main() {
     await setVal('#a-text', '第一章 穿越\n重复的第一章内容。\n\n第六章 追更新章\n这是追更追加的新章节正文。\n');
     await shot('03b-append-modal.png');
     await ev(`document.querySelector('#a-submit').click()`);
-    await waitFor(`!document.querySelector('#a-text') && document.querySelector('.book-card .book-meta').innerText.includes('6 章')`, 8000, 'appended');
-    check('追更：粘贴新章节 → 跳过已有章节，只追加新章（5 → 6 章）', await ev(`document.querySelector('.book-card .book-meta').innerText.includes('6 章') && !!document.querySelector('.book-card [data-act="append"]')`));
+    await waitFor(`!document.querySelector('#a-text') && document.querySelector('.book-card .book-meta').innerText.includes('${expectChapters} 章')`, 8000, 'appended');
+    check(`追更：粘贴新章节 → 跳过已有章节，只追加新章（${bookBeforeAppend.book.chapter_count} → ${expectChapters} 章）`, await ev(`document.querySelector('.book-card .book-meta').innerText.includes('${expectChapters} 章') && !!document.querySelector('.book-card [data-act="append"]')`));
 
     // 7) 翻译设置弹窗（术语表）
     await ev(`document.querySelector('.book-card [data-act="manage"]').click()`);
     await waitFor(`!!document.querySelector('#m-glossary')`, 5000, 'manage modal');
+    check('翻译设置里有每本书单独的超纲词覆盖选项（跟随全局 / 允许 / 不允许）', await ev(`document.querySelectorAll('#m-beyond option').length === 3 && document.querySelector('#m-beyond').value === ''`));
     await setVal('#m-glossary', '系统=the System\n林峰=Lin Feng');
     await shot('04-manage-modal.png');
     await ev(`document.querySelector('#m-save').click()`);
@@ -275,6 +340,7 @@ async function main() {
     check(`译文段落数与原文一致 (${info.paras} 段)`, info.paras === ch0.paragraphs.length && info.en === ch0.paragraphs.length, JSON.stringify(info));
     check('英文标题已翻译且保留中文副标题', info.title.startsWith('Chapter:') && info.sub.length > 0, JSON.stringify(info));
     check(`超纲词标出并带行间中文注释 (${info.beyond} 个超纲词, ${info.gloss} 条注释, 示例: ${info.glossText})`, info.beyond > 0 && info.gloss > 0 && info.glossText.length > 0);
+    check('阅读工具栏不再放「超纲词注释」开关（已移到设置 → 外观）', await ev(`!document.querySelector('#chk-gloss')`));
     check('目录进度更新为 1 章已译', info.tocDone === '1');
     await shot('06-reader-en.png');
 
@@ -304,7 +370,7 @@ async function main() {
     check('AI 语境解读返回内容', true);
     await shot('08-word-ai.png');
     await ev(`document.querySelector('.popup .fam-group [data-fam="fuzzy"]').click()`);
-    await waitFor(`document.querySelector('#vocab-badge').textContent.trim() === '1'`, 5000, 'vocab added');
+    await waitFor(`document.querySelectorAll('.w.saved-fuzzy').length > 0`, 5000, 'vocab added');
     const pop2 = await ev(`document.querySelector('#word-pop').innerText`);
     check('标记「模糊」后加入生词本并高亮正文单词', pop2.includes('已在生词本') && await ev(`document.querySelectorAll('.w.saved-fuzzy').length > 0`));
     await ev(`document.querySelector('#pop-close').click()`);
@@ -314,6 +380,55 @@ async function main() {
     await ev(`document.querySelector('.chapter-head').click()`);
     await waitFor(`document.querySelector('#word-pop').hidden`, 3000, 'popup closed by outside click');
     check('点弹窗外面 → 单词弹窗自动关闭', true);
+
+    // 10.5) 本句释义标记 / 词组查询 / 弹窗内可点词
+    await ev(`[...document.querySelectorAll('#chapter .w')].find((el) => el.dataset.w === 'abandon').click()`);
+    await waitFor(`!document.querySelector('#word-pop').hidden && document.querySelector('#word-pop .pop-word').textContent === 'abandon'`, 5000, 'abandon popup');
+    await waitFor(`!!document.querySelector('#word-pop .tr-line.hit')`, 5000, 'pos hit');
+    const posHit = await ev(`(() => { const hit = document.querySelector('#word-pop .tr-line.hit'); return { text: hit ? hit.innerText : '', all: document.querySelector('#word-pop .pop-trans').innerText }; })()`);
+    check(`本句释义标记：could not abandon → 标出动词义（${posHit.text.replace(/\n/g, ' ')}）`, posHit.text.includes('本句') && posHit.text.includes('放弃') && posHit.all.includes('放任'), JSON.stringify(posHit).slice(0, 220));
+    const trHit = await ev(`(() => { const d = document.createElement('div'); d.innerHTML = transHtml('vt. 放弃, 抛弃\\nn. 放任, 无拘束', '', ['verb']); return { hits: d.querySelectorAll('.tr-line.hit').length, text: d.innerText }; })()`);
+    check('transHtml 支持按本句词性标出对应释义行', trHit.hits === 1 && trHit.text.includes('本句'), JSON.stringify(trHit));
+
+    await ev(`[...document.querySelectorAll('#chapter .w')].find((el) => el.dataset.w === 'after').click()`);
+    await waitFor(`document.querySelector('#word-pop .pop-word') && document.querySelector('#word-pop .pop-word').textContent === 'After'`, 5000, 'after popup');
+    await waitFor(`!!document.querySelector('#word-pop .phrase-chip')`, 5000, 'phrase chips');
+    const chips = await ev(`[...document.querySelectorAll('#word-pop .phrase-chip')].map((b) => b.innerText)`);
+    check('点词弹窗列出相关词组（after → after all）', chips.some((t) => t.includes('After all') && t.includes('毕竟')), JSON.stringify(chips));
+    await ev(`[...document.querySelectorAll('#word-pop .phrase-chip')].find((b) => b.innerText.includes('After all')).click()`);
+    await waitFor(`document.querySelector('#word-pop .pop-word') && document.querySelector('#word-pop .pop-word').textContent.toLowerCase() === 'after all'`, 5000, 'phrase popup');
+    const phPop = await ev(`(() => { const p = document.querySelector('#word-pop'); return { text: p.innerText, hl: [...p.querySelectorAll('.ctx-en .w.hl')].map((e) => e.textContent).join(' ') }; })()`);
+    check('词组弹窗：After all（词组徽章 + 释义 + 原句高亮整个词组）', phPop.text.includes('词组') && phPop.text.includes('毕竟') && phPop.hl.toLowerCase() === 'after all', JSON.stringify(phPop).slice(0, 240));
+    await shot('08b-phrase-popup.png');
+
+    await ev(`[...document.querySelectorAll('#word-pop .ctx-en .w')].find((el) => el.dataset.w === 'lin').click()`);
+    await waitFor(`document.querySelector('#word-pop .pop-word') && document.querySelector('#word-pop .pop-word').textContent === 'Lin'`, 5000, 'popup word clickable');
+    check('弹窗原句里的词可点击（Lin）', await ev(`document.querySelector('#word-pop .pop-word').textContent === 'Lin'`));
+
+    await ev(`[...document.querySelectorAll('#chapter .w')].find((el) => el.dataset.w === 'reluctantly').click()`);
+    await waitFor(`!!document.querySelector('#word-pop .pop-def summary')`, 5000, 'reluctantly popup');
+    await ev(`document.querySelector('#word-pop .pop-def summary').click()`);
+    await sleep(150);
+    await ev(`[...document.querySelectorAll('#word-pop .pop-def-line .w')].find((el) => el.dataset.w === 'reluctance').click()`);
+    await waitFor(`document.querySelector('#word-pop .pop-word') && document.querySelector('#word-pop .pop-word').textContent === 'reluctance'`, 5000, 'def word clickable');
+    check('弹窗英英释义里的词可点击（reluctance）', true);
+
+    await ev(`(() => {
+      const para = document.querySelector('#chapter .en-text');
+      const a = para.querySelector('.w[data-w="after"]');
+      const b = para.querySelector('.w[data-w="all"]');
+      const r = document.createRange();
+      r.setStart(a.firstChild, 0); r.setEnd(b.firstChild, b.firstChild.length);
+      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      document.querySelector('#chapter').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    })()`);
+    await sleep(200);
+    const chipInfo = await ev(`(() => { const c = document.querySelector('#sel-chip'); const pb = c.querySelector('[data-sel-act="phrase"]'); return { shown: !c.hidden, phraseShown: pb && !pb.hidden, text: c.innerText }; })()`);
+    check('拖选 after all → 出现「查词组」按钮', chipInfo.shown && chipInfo.phraseShown, JSON.stringify(chipInfo));
+    await ev(`document.querySelector('#sel-chip [data-sel-act="phrase"]').click()`);
+    await waitFor(`document.querySelector('#word-pop .pop-word') && document.querySelector('#word-pop .pop-word').textContent.toLowerCase() === 'after all'`, 5000, 'selected phrase popup');
+    check('拖选词组后点「查词组」→ 打开词组弹窗', true);
+    await ev(`document.querySelector('#pop-close').click(); window.getSelection().removeAllRanges();`);
 
     // 11) 三种模式切换
     await ev(`document.querySelector('#mode-seg [data-mode="bi"]').click()`);
@@ -339,7 +454,20 @@ async function main() {
     await ev(`document.querySelector('#btn-aa').click()`);
     await waitFor(`!document.querySelector('#reader-pop').hidden`, 3000, 'appearance popover');
     check('Aa 外观浮层：字号/行距滑块 + 字体/版心选项', await ev(`!!document.querySelector('#set-font') && !!document.querySelector('#set-lh') && document.querySelectorAll('#rp-font button').length === 2 && document.querySelectorAll('#rp-width button').length === 3 && document.querySelector('#val-font').textContent === '21px'`));
+    const aaExtra = await ev(`({ mode: document.querySelectorAll('#rp-mode [data-set-mode]').length, beyond: document.querySelectorAll('#rp-beyond [data-set-beyond]').length })`);
+    check('Aa 浮层也能调模式 / 超纲词三档（标注+注释 / 仅标注 / 不标注）', aaExtra.mode === 3 && aaExtra.beyond === 3, JSON.stringify(aaExtra));
     await shot('10b-reader-appearance.png');
+    await ev(`document.querySelector('#rp-beyond [data-set-beyond="none"]').click()`);
+    await waitFor(`document.querySelectorAll('#chapter .w.beyond').length === 0 && document.querySelectorAll('#chapter .gloss').length === 0`, 5000, 'aa beyond none');
+    check('Aa 选「不标注」后正文不再标超纲词和注释', true);
+    await ev(`document.querySelector('#rp-beyond [data-set-beyond="both"]').click()`);
+    await waitFor(`document.querySelectorAll('#chapter .w.beyond').length > 0 && document.querySelectorAll('#chapter .gloss').length > 0`, 5000, 'aa beyond both');
+    await ev(`document.querySelector('#rp-mode [data-set-mode="bi"]').click()`);
+    await waitFor(`document.querySelectorAll('.zh-orig:not([hidden])').length === document.querySelectorAll('.para').length`, 5000, 'aa mode bi');
+    check('Aa 切到双语对照生效', true);
+    await ev(`document.querySelector('#rp-mode [data-set-mode="en"]').click()`);
+    await waitFor(`!!document.querySelector('.en-text') && document.querySelectorAll('.zh-orig:not([hidden])').length === 0`, 5000, 'aa mode en');
+    check('Aa 切回英文精读生效', true);
     await ev(`document.querySelector('#rp-font [data-set-font="sans"]').click()`);
     await sleep(150);
     check('字体切换为「无衬线」生效', (await ev(`getComputedStyle(document.querySelector('.en-text')).fontFamily`)).includes('Segoe UI'));
@@ -410,9 +538,13 @@ async function main() {
     await shot('11-vocab.png');
     await ev(`document.querySelector('[data-act="review-start"]').click()`);
     await waitFor(`!!document.querySelector('.rv-reveal')`, 5000, 'review front');
+    const rvFront = await ev(`(() => { const c = document.querySelector('.review-card'); return { word: (c.querySelector('.rv-word') || {}).textContent || '', hint: (c.querySelector('.rv-hint') || {}).textContent || '', hasCtx: !!c.querySelector('.rv-ctx'), hasBlank: !!c.querySelector('.rv-ctx .blank') }; })()`);
+    check(`复习卡片正面显示单词与提示（${rvFront.word.trim()} / ${rvFront.hint}）`, rvFront.word.includes('reluctantly') && rvFront.hint.includes('回忆') && rvFront.hasCtx && rvFront.hasBlank, JSON.stringify(rvFront));
     await shot('12-review-front.png');
     await ev(`document.querySelector('[data-act="rv-reveal"]').click()`);
     await waitFor(`!!document.querySelector('.rv-grade')`, 5000, 'review back');
+    const rvBack = await ev(`(() => { const c = document.querySelector('.review-card'); return { trans: c.querySelector('.rv-trans').innerText, word: c.querySelector('.rv-word').textContent }; })()`);
+    check('点「显示释义」后显示中文释义（不再什么都不显示）', rvBack.word.includes('reluctantly') && rvBack.trans.includes('不情愿'), JSON.stringify(rvBack).slice(0, 160));
     await shot('13-review-back.png');
     await ev(`document.querySelector('.rv-grade [data-fam="known"]').click()`);
     await waitFor(`!!document.querySelector('.rv-summary')`, 5000, 'review done');
@@ -420,16 +552,31 @@ async function main() {
     await ev(`document.querySelector('.rv-summary [data-act="rv-close"]').click()`);
     await waitFor(`!!document.querySelector('.vocab-card.fam-known')`, 5000, 'vocab updated');
     check('复习评分「认识」→ 生词本熟悉度更新为掌握', true);
+    // 只有单词的短例句（如 Pah!）不能只显示一个空白下划线
+    await ev(`(() => { V.review = { queue: [{ word: 'pah', display: 'Pah', phonetic: '', translation: 'int. 呸', context_en: 'Pah!', context_zh: '呸！', familiarity: 'new' }], i: 0, revealed: false, stats: { new: 0, fuzzy: 0, known: 0 } }; renderReview(); })()`);
+    await waitFor(`!!document.querySelector('.review-card .rv-word')`, 4000, 'short review');
+    const rvShort = await ev(`(() => { const c = document.querySelector('.review-card'); return { word: c.querySelector('.rv-word').textContent, ctx: (c.querySelector('.rv-ctx') || {}).textContent || '', blank: !!c.querySelector('.rv-ctx .blank') }; })()`);
+    check('例句只剩标点时复习卡仍显示单词和中文上下文（Pah! → Pah / 呸！）', rvShort.word.includes('Pah') && rvShort.ctx.includes('呸') && !rvShort.blank, JSON.stringify(rvShort));
+    await shot('14b-review-short-ctx.png');
+    await ev(`document.querySelector('[data-act="rv-close"]').click()`);
+    await sleep(150);
 
-    // 14) 深色主题 + 书库
-    await ev(`document.querySelector('#theme-btn').click()`);
+    // 14) 深色主题（设置 → 外观）+ 书库
+    await ev(`location.hash = '#/settings/appearance'`);
+    await waitFor(`!!document.querySelector('[data-theme-set="dark"]')`, 6000, 'appearance for dark');
+    await ev(`document.querySelector('[data-theme-set="dark"]').click()`);
+    await sleep(150);
+    check('设置 → 外观切到夜间主题', await ev(`document.documentElement.dataset.theme === 'dark'`));
     await ev(`location.hash = '#/library'`);
     await waitFor(`!!document.querySelector('.book-card')`, 8000, 'library again');
     await sleep(300);
     check('书库显示已译 1 章', await ev(`document.querySelector('.book-card .progress-line').innerText.includes('1/')`));
     await shot('15-library-dark.png');
-    await ev(`document.querySelector('#theme-btn').click()`);
-    await sleep(200);
+    await ev(`location.hash = '#/settings/appearance'`);
+    await waitFor(`!!document.querySelector('[data-theme-set="light"]')`, 6000, 'appearance for light');
+    await ev(`document.querySelector('[data-theme-set="light"]').click()`);
+    await sleep(150);
+    check('设置 → 外观切回日间主题', await ev(`document.documentElement.dataset.theme === 'light'`));
 
     // 14.4) 首页总览：阅读时长已累计、继续阅读卡片、快捷入口
     await ev(`location.hash = '#/'`);
@@ -536,6 +683,75 @@ async function main() {
     await waitFor(`document.querySelectorAll('.zh-text').length === 2`, 4000, 'url article paragraphs');
     check('网页正文提取正确（2 段，不含导航/页脚）', await ev(`[...document.querySelectorAll('.zh-text')].every((el) => !el.textContent.includes('导航') && !el.textContent.includes('页脚')) && document.querySelector('.zh-text').textContent.includes('第一段正文')`));
     await shot('22-url-imported.png');
+
+    // 14.8) 读书笔记：选区记笔记 → 列表（Markdown 渲染 / 搜索）→ 书评 → 回到原文
+    await ev(`location.hash = '#/book/${bookId}/0'`);
+    await waitFor(`!!document.querySelector('#mode-seg')`, 8000, 'book for notes');
+    await ev(`document.querySelector('#mode-seg [data-mode="en"]').click()`);
+    await waitFor(`!!document.querySelector('#chapter .en-text .w[data-w="after"]')`, 8000, 'english mode');
+    await ev(`(() => {
+      const para = document.querySelector('#chapter .en-text');
+      const a = para.querySelector('.w[data-w="after"]');
+      const b = para.querySelector('.w[data-w="all"]');
+      const r = document.createRange();
+      r.setStart(a.firstChild, 0); r.setEnd(b.firstChild, b.firstChild.length);
+      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      document.querySelector('#chapter').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    })()`);
+    await sleep(200);
+    check('阅读选区浮动条：记笔记 / 查词组 / AI 解析三个操作', await ev(`(() => { const c = document.querySelector('#sel-chip'); return !c.hidden && !c.querySelector('[data-sel-act="note"]').hidden && !c.querySelector('[data-sel-act="phrase"]').hidden && !c.querySelector('[data-sel-act="ai"]').hidden; })()`));
+    await ev(`document.querySelector('#sel-chip [data-sel-act="note"]').click()`);
+    await waitFor(`!!document.querySelector('#note-text')`, 5000, 'note modal');
+    await setVal('#note-text', '**重点** 记住 after all\n\n- 表示“毕竟”');
+    await sleep(100);
+    check('笔记编辑器支持 Markdown 预览（粗体 + 列表）', await ev(`document.querySelector('#note-preview').innerHTML.includes('<strong>重点</strong>') && document.querySelector('#note-preview').innerHTML.includes('<li>')`));
+    await shot('26-note-editor.png');
+    await ev(`document.querySelector('#note-save').click()`);
+    await waitFor(`!document.querySelector('#note-text')`, 5000, 'note saved');
+    const notesApi = await (await fetch(base + '/api/notes')).json();
+    check('保存摘录笔记（带英文原句和中文原文）', notesApi.items.length === 1 && notesApi.items[0].note.includes('**重点**') && notesApi.items[0].quote_en.toLowerCase().includes('after all') && notesApi.items[0].quote_zh.length > 0, JSON.stringify(notesApi.items[0] || {}).slice(0, 160));
+    await ev(`location.hash = '#/notes'`);
+    await waitFor(`!!document.querySelector('.note-card')`, 6000, 'notes page');
+    const notesUi = await ev(`(() => { const c = document.querySelector('.note-card'); return { text: c.innerText, html: c.querySelector('.md-body').innerHTML, active: document.querySelector('#rail [data-nav="notes"]').classList.contains('active'), tabs: document.querySelectorAll('[data-notes-tab]').length }; })()`);
+    check('读书笔记页：摘录卡片 Markdown 渲染（不再显示原始 **）、左侧导航高亮', notesUi.html.includes('<strong>重点</strong>') && !notesUi.text.includes('**重点**') && notesUi.active && notesUi.tabs === 2, JSON.stringify(notesUi).slice(0, 200));
+    await shot('27-notes-page.png');
+    await setVal('#notes-search', '不存在的关键词zzz');
+    await waitFor(`!!document.querySelector('#notes-list .empty')`, 4000, 'notes search empty');
+    check('读书笔记搜索：无结果提示', await ev(`document.querySelector('#notes-list .empty').innerText.includes('没有匹配')`));
+    await setVal('#notes-search', '');
+    await waitFor(`!!document.querySelector('.note-card')`, 4000, 'notes search cleared');
+    await ev(`document.querySelector('[data-notes-tab="books"]').click()`);
+    await waitFor(`!!document.querySelector('.book-note-card')`, 5000, 'book notes tab');
+    const bnBook = await ev(`(() => { const c = [...document.querySelectorAll('.book-note-card')].find((x) => x.innerText.includes('测试小说')); return c ? c.dataset.bid : ''; })()`);
+    await ev(`(() => { const c = [...document.querySelectorAll('.book-note-card')].find((x) => x.innerText.includes('测试小说')); c.querySelector('[data-act="booknote-edit"]').click(); })()`);
+    await waitFor(`!!document.querySelector('#bn-text')`, 5000, 'book note modal');
+    await setVal('#bn-text', '# 书评\n\n**很好** 的一本书');
+    await sleep(100);
+    await ev(`document.querySelector('#bn-save').click()`);
+    await waitFor(`!document.querySelector('#bn-text') && !!document.querySelector('.book-note-card .md-body strong')`, 6000, 'book note saved');
+    check('书评笔记：每本书一篇总笔记，支持 Markdown 渲染', await ev(`document.querySelector('.book-note-card .md-body').innerText.includes('很好') && document.querySelector('.book-note-card .md-body').innerHTML.includes('<h2')`));
+    await shot('27b-book-notes.png');
+    await ev(`document.querySelector('[data-notes-tab="excerpts"]').click()`);
+    await waitFor(`!!document.querySelector('.note-card [data-act="note-jump"]')`, 5000, 'notes excerpts tab');
+    await ev(`document.querySelector('.note-card [data-act="note-jump"]').click()`);
+    await waitFor(`location.hash === '#/book/${bookId}/0' && !!document.querySelector('.para.para-flash')`, 8000, 'note jump');
+    check('笔记「回到原文」→ 跳回对应书籍章节并高亮段落', true);
+    await shot('27c-note-jump.png');
+
+    // 14.9) 不允许超纲词：已译章节出现「清理超纲词」按钮，AI 对照中文重写
+    await ev(`document.querySelector('#mode-seg [data-mode="en"]').click()`);
+    await waitFor(`!!document.querySelector('#chapter .en-text')`, 6000, 'back to en');
+    await ev(`(async () => { await api('/api/config', { beyond_policy: 'disallow' }); S.state = await api('/api/state'); await renderChapterArea(); })()`);
+    await waitFor(`!!document.querySelector('.ch-clean-btn')`, 6000, 'cleanup button');
+    check('设为不允许超纲词后，已译章节标题旁出现「清理超纲词」按钮', await ev(`document.querySelector('.ch-clean-btn').innerText.includes('清理超纲词')`));
+    await shot('28-cleanup-button.png');
+    await ev(`document.querySelector('.ch-clean-btn').click()`);
+    await waitFor(`[...document.querySelectorAll('#chapter .en-text')].some((e) => e.textContent.includes('unwillingly')) && [...document.querySelectorAll('#chapter .en-text')].some((e) => e.textContent.includes('diary')) && ![...document.querySelectorAll('#chapter .en-text')].some((e) => e.textContent.includes('reluctantly'))`, 15000, 'cleanup complete');
+    await sleep(300);
+    const cjob = await (await fetch(`${base}/api/book/${bookId}/job`)).json();
+    check('AI 对照中文重写：logbook → diary，reluctantly → unwillingly', cjob.job && cjob.job.status === 'done' && cjob.job.message.includes('超纲词清理') && cjob.job.cleaned_paragraphs >= 1, JSON.stringify(cjob.job || {}).slice(0, 180));
+    await shot('28b-cleanup-done.png');
+    await ev(`(async () => { await api('/api/config', { beyond_policy: 'allow' }); S.state = await api('/api/state'); })()`);
 
     // 15) JS 报错检查
     const errs = cdp.events.filter((m) =>

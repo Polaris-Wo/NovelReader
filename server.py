@@ -26,7 +26,7 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.2.5"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.2.6"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 
@@ -37,11 +37,12 @@ STATIC_DIR = os.path.join(ROOT, "static")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 VOCAB_PATH = os.path.join(DATA_DIR, "vocab.json")
 STATS_PATH = os.path.join(DATA_DIR, "stats.json")
+NOTES_PATH = os.path.join(DATA_DIR, "notes.json")
 DICT_PATH = os.path.join(DATA_DIR, "dictionary.sqlite")
 if not os.path.exists(DICT_PATH):
     DICT_PATH = os.path.join(ROOT, "data", "dictionary.sqlite")
 
-DEFAULT_CONFIG = {"exam": "cet4", "services": [], "active_service": None}
+DEFAULT_CONFIG = {"exam": "cet4", "beyond_policy": "allow", "services": [], "active_service": None}
 
 # 常见服务商域名 -> 预设 key（用于把旧配置迁移成服务时识别服务商）
 PROVIDER_BASES = [
@@ -108,11 +109,13 @@ def _normalize_service(s: dict) -> dict:
 
 
 def _normalize_config(saved) -> dict:
-    cfg = {"exam": "cet4", "services": [], "active_service": None}
+    cfg = {"exam": "cet4", "beyond_policy": "allow", "services": [], "active_service": None}
     if not isinstance(saved, dict):
         return cfg
     if saved.get("exam") in dict_service.EXAMS:
         cfg["exam"] = saved["exam"]
+    if saved.get("beyond_policy") in ("allow", "disallow"):
+        cfg["beyond_policy"] = saved["beyond_policy"]
     if isinstance(saved.get("services"), list):
         for s in saved["services"]:
             if isinstance(s, dict) and s.get("id"):
@@ -150,6 +153,7 @@ def save_config(cfg: dict):
     os.makedirs(DATA_DIR, exist_ok=True)
     out = {
         "exam": cfg.get("exam", "cet4"),
+        "beyond_policy": cfg.get("beyond_policy", "allow"),
         "active_service": cfg.get("active_service"),
         "services": cfg.get("services", []),
     }
@@ -199,6 +203,7 @@ def public_config(cfg: dict) -> dict:
         "active_service": cfg.get("active_service"),
         "active": active,          # 默认服务的公开信息（没有则为 None / null）
         "exam": cfg["exam"],
+        "beyond_policy": cfg.get("beyond_policy", "allow"),
     }
 
 
@@ -280,6 +285,7 @@ def book_summary(book: dict) -> dict:
         "author": book.get("author", ""),
         "lang": lang,
         "exam": book.get("exam", "cet4"),
+        "beyond_policy": book.get("beyond_policy", ""),
         "chapter_count": len(chapters),
         "translated_count": done,
         "partial_count": partial,
@@ -329,6 +335,28 @@ def load_vocab() -> list:
 def save_vocab(words: list):
     os.makedirs(DATA_DIR, exist_ok=True)
     _atomic_write_json(VOCAB_PATH, words)
+
+
+# ---------------- 读书笔记 ----------------
+
+def load_notes() -> dict:
+    try:
+        with open(NOTES_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("items"), list):
+        data["items"] = []
+    if not isinstance(data.get("books"), dict):
+        data["books"] = {}
+    return data
+
+
+def save_notes(data: dict):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    _atomic_write_json(NOTES_PATH, data)
 
 
 # ---------------- 查词统计 ----------------
@@ -484,7 +512,7 @@ def create_book(title: str, source_type: str, chapters: list, author: str = "", 
         "id": bid, "title": (title or "未命名书籍").strip()[:80], "author": author or "",
         "lang": "en" if lang == "en" else "zh",
         "source_type": source_type,
-        "exam": cfg.get("exam", "cet4"), "glossary": "", "service_id": "",
+        "exam": cfg.get("exam", "cet4"), "beyond_policy": "", "glossary": "", "service_id": "",
         "created_at": now(), "updated_at": now(),
         "last_chapter": 0, "last_scroll": 0.0, "last_read_at": 0,
         "chapters": [{
@@ -498,7 +526,167 @@ def create_book(title: str, source_type: str, chapters: list, author: str = "", 
     return book
 
 
+# ---------------- 超纲词扫描 / 清理 ----------------
+_TOKEN_RE = re.compile(r"[A-Za-z]+(?:['’\-][A-Za-z]+)*")
+
+
+def _word_key(w: str) -> str:
+    k = (w or "").lower().replace("’", "'")
+    k = re.sub(r"'s$", "", k)
+    k = re.sub(r"['\-]+$", "", k)
+    return k
+
+
+def _glossary_terms(glossary: str) -> list:
+    terms = []
+    for line in (glossary or "").splitlines():
+        if "=" not in line:
+            continue
+        en = line.split("=", 1)[1].strip()
+        if not en:
+            continue
+        toks = [_word_key(m.group(0)) for m in _TOKEN_RE.finditer(en)]
+        toks = [t for t in toks if t]
+        if toks:
+            terms.append(toks)
+    return terms
+
+
+def _analyze_en(text: str, glossary: str = ""):
+    """分词 + 判断专有名词（与前端 renderEnTokens 相同规则） + 术语表命中索引。"""
+    text = text or ""
+    toks = []
+    for m in _TOKEN_RE.finditer(text):
+        before = text[:m.start()].rstrip()
+        at_start = (before == "") or bool(re.search(r"[.!?…][\"”’')\]]*$", before))
+        toks.append({"s": m.group(0), "start": m.start(), "end": m.end(), "at_start": at_start, "proper": False})
+    for i, t in enumerate(toks):
+        if not t["s"][:1].isupper():
+            continue
+        nx = toks[i + 1] if i + 1 < len(toks) else None
+        follows_cap = False
+        if nx is not None and nx["s"][:1].isupper():
+            gap = text[t["end"]:nx["start"]]
+            follows_cap = bool(re.match(r"^\s+$", gap))
+        t["proper"] = (not t["at_start"]) or follows_cap
+    keys = [_word_key(t["s"]) for t in toks]
+    ignored = set()
+    for term in _glossary_terms(glossary):
+        n = len(term)
+        for i in range(0, len(toks) - n + 1):
+            if all(keys[i + j] == term[j] for j in range(n)):
+                for j in range(n):
+                    ignored.add(i + j)
+    return toks, keys, ignored
+
+
+def find_beyond_tokens(text: str, exam: str, glossary: str = "") -> list:
+    """返回一段英文里被标记为超纲的词（已排除人名/专有名词与术语表词）。"""
+    if not text or DICT is None:
+        return []
+    toks, keys, ignored = _analyze_en(text, glossary)
+    cache = {}
+    out = []
+    for i, t in enumerate(toks):
+        if t["proper"] or i in ignored:
+            continue
+        key = keys[i]
+        if not key:
+            continue
+        if key not in cache:
+            cache[key] = DICT.lookup(key, exam)
+        if (cache[key] or {}).get("level") == "beyond":
+            out.append({"key": key, "display": t["s"], "start": t["start"], "end": t["end"]})
+    return out
+
+
+def find_beyond_words(text: str, exam: str, glossary: str = "") -> list:
+    seen, out = set(), []
+    for t in find_beyond_tokens(text, exam, glossary):
+        if t["key"] not in seen:
+            seen.add(t["key"])
+            out.append(t["key"])
+    return out
+
+
+def clean_chapter(api_cfg, exam, book, ch, job):
+    """把本章译文里的超纲词交给 AI 对照中文重写。返回 (changed, before, after, failed)。"""
+    ch_title = ch.get("title", "")
+    paras = ch.get("paragraphs") or []
+    en = ch.get("en")
+    if not isinstance(en, list) or len(en) != len(paras):
+        return 0, 0, 0, 0
+    glossary = book.get("glossary", "") or ""
+    book_title = book.get("title", "")
+    todo = []
+    for i, e in enumerate(en):
+        if not isinstance(e, str) or not e.strip():
+            continue
+        words = find_beyond_words(e, exam, glossary)
+        if words:
+            todo.append({"id": i, "zh": paras[i] if i < len(paras) else "", "en": e, "beyond": words})
+    before_total = sum(len(it["beyond"]) for it in todo)
+    if not todo:
+        return 0, 0, 0, 0
+    job["cleanup_total"] = int(job.get("cleanup_total") or 0) + len(todo)
+    job["message"] = f"正在清理超纲词：{ch_title}"
+    batches, cur, size = [], [], 0
+    for it in todo:
+        ln = len(it["en"]) + len(it["zh"])
+        if cur and (size + ln > 2600 or len(cur) >= 5):
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(it)
+        size += ln
+    if cur:
+        batches.append(cur)
+    changed = failed = 0
+    for batch in batches:
+        if job.get("cancel"):
+            break
+        got = {}
+        for attempt in range(2):
+            if job.get("cancel"):
+                break
+            try:
+                msgs = ai.rewrite_messages(exam, book_title, ch_title, glossary, batch)
+                raw = ai.chat(api_cfg, msgs, max_tokens=4096)
+                _, got = ai.parse_translation_response(raw, [it["id"] for it in batch])
+                break
+            except Exception as e:  # noqa: BLE001
+                job["last_error"] = str(e) or e.__class__.__name__
+                if attempt == 0:
+                    time.sleep(0.8)
+        for it in batch:
+            job["cleanup_done"] = int(job.get("cleanup_done") or 0) + 1
+            if job.get("cancel"):
+                continue
+            new_en = got.get(it["id"])
+            if not isinstance(new_en, str) or not new_en.strip():
+                failed += 1
+                continue
+            new_en = new_en.strip()
+            old_len = max(1, len(it["en"]))
+            if len(new_en) < old_len * 0.45 or len(new_en) > old_len * 1.8:
+                failed += 1
+                continue
+            new_words = find_beyond_words(new_en, exam, glossary)
+            if len(new_words) < len(it["beyond"]):
+                with LOCK:
+                    ch["en"][it["id"]] = new_en
+                    save_book(book)
+                changed += 1
+            else:
+                failed += 1
+    after_total = 0
+    for e in ch.get("en") or []:
+        if isinstance(e, str) and e.strip():
+            after_total += len(find_beyond_words(e, exam, glossary))
+    return changed, before_total, after_total, failed
+
+
 # ---------------- 翻译任务 ----------------
+
 
 def make_batches(ids: list, paras: list, max_chars: int = 1400, max_items: int = 12) -> list:
     batches, cur, size = [], [], 0
@@ -559,7 +747,7 @@ def translate_items(api_cfg, exam, book_title, ch_title, glossary, prev_tail, it
     return results, title_en, errors
 
 
-def run_job(book_id: str, chapter_idxs: list, force: bool):
+def run_job(book_id: str, chapter_idxs: list, force: bool, cleanup_only: bool = False):
     job = JOBS[book_id]
     try:
         cfg = load_config()
@@ -574,23 +762,31 @@ def run_job(book_id: str, chapter_idxs: list, force: bool):
             exam = book.get("exam") or cfg.get("exam") or "cet4"
             book_title = book.get("title", "")
             glossary = book.get("glossary", "") or ""
-            for idx in chapter_idxs:
-                ch = book["chapters"][idx]
-                if force or not isinstance(ch.get("en"), list) or len(ch["en"]) != len(ch["paragraphs"]):
-                    ch["en"] = [None] * len(ch["paragraphs"])
-                if force:
-                    ch["en_title"] = None
-            plan = []
-            for idx in chapter_idxs:
-                ch = book["chapters"][idx]
-                need = [i for i, e in enumerate(ch["en"]) if e is None]
-                if need:
-                    plan.append((idx, make_batches(need, ch["paragraphs"])))
-            job["total_batches"] = sum(len(b) for _, b in plan)
-            job["total_chapters"] = len(plan)
-            save_book(book)
+            policy = book.get("beyond_policy") or cfg.get("beyond_policy") or "allow"
+            if cleanup_only:
+                plan = []
+                job["total_batches"] = 0
+                job["total_chapters"] = 0
+                job["phase"] = "cleanup"
+                job["message"] = "准备清理超纲词…"
+            else:
+                for idx in chapter_idxs:
+                    ch = book["chapters"][idx]
+                    if force or not isinstance(ch.get("en"), list) or len(ch["en"]) != len(ch["paragraphs"]):
+                        ch["en"] = [None] * len(ch["paragraphs"])
+                    if force:
+                        ch["en_title"] = None
+                plan = []
+                for idx in chapter_idxs:
+                    ch = book["chapters"][idx]
+                    need = [i for i, e in enumerate(ch["en"]) if e is None]
+                    if need:
+                        plan.append((idx, make_batches(need, ch["paragraphs"])))
+                job["total_batches"] = sum(len(b) for _, b in plan)
+                job["total_chapters"] = len(plan)
+                save_book(book)
 
-        if not plan:
+        if not plan and not cleanup_only:
             job["status"] = "done"
             job["message"] = "所有章节都已经翻译好了"
             return
@@ -636,18 +832,59 @@ def run_job(book_id: str, chapter_idxs: list, force: bool):
                     job["completed_chapters"] = job.get("completed_chapters", 0) + 1
                 job["chapter_progress"] = None
 
+        # 超纲词清理：清理模式总是执行；普通翻译在「不允许超纲词」时对刚翻译的章节自动执行
+        cleanup_idxs = []
+        if not job.get("cancel"):
+            if cleanup_only:
+                cleanup_idxs = list(chapter_idxs)
+            elif policy == "disallow":
+                cleanup_idxs = [idx for idx, _ in plan]
+        if cleanup_idxs:
+            job["phase"] = "cleanup"
+            for idx in cleanup_idxs:
+                if job.get("cancel"):
+                    break
+                if book_lang(book) == "en":
+                    continue
+                with LOCK:
+                    ch = book["chapters"][idx]
+                    ch_title = ch.get("title", "")
+                job["current_chapter"] = idx
+                job["message"] = f"正在清理超纲词：{ch_title}"
+                changed, before, after, failed_c = clean_chapter(api_cfg, exam, book, ch, job)
+                job["cleaned_paragraphs"] = int(job.get("cleaned_paragraphs") or 0) + changed
+                job["cleaned_before"] = int(job.get("cleaned_before") or 0) + before
+                job["cleaned_after"] = int(job.get("cleaned_after") or 0) + after
+                job["cleanup_failed"] = int(job.get("cleanup_failed") or 0) + failed_c
+            job["phase"] = "done"
+
         if job.get("cancel"):
             job["status"] = "cancelled"
-            job["message"] = "已取消，已翻译的部分已保存，可随时继续"
+            job["message"] = "已取消，已处理的改动已保存，可随时继续"
         else:
             job["status"] = "done"
             failed = job.get("failed", 0)
-            msg = f"翻译完成：共 {job.get('completed_chapters', 0)} 章"
-            if failed:
-                msg += f"，有 {failed} 段失败（可再次点击翻译重试）"
+            cleaned = int(job.get("cleaned_paragraphs") or 0)
+            cbefore = int(job.get("cleaned_before") or 0)
+            cafter = int(job.get("cleaned_after") or 0)
+            if cleanup_only:
+                msg = f"超纲词清理完成：改写 {cleaned} 段"
+                if cbefore:
+                    msg += f"（超纲词 {cbefore} → {cafter} 个）"
+                if job.get("cleanup_failed"):
+                    msg += f"，{job['cleanup_failed']} 段未采用改写"
                 if job.get("last_error"):
                     msg += f"。原因：{job['last_error']}"
-            job["message"] = msg
+                job["message"] = msg
+            else:
+                msg = f"翻译完成：共 {job.get('completed_chapters', 0)} 章"
+                if failed:
+                    msg += f"，有 {failed} 段失败（可再次点击翻译重试）"
+                    if job.get("last_error"):
+                        msg += f"。原因：{job['last_error']}"
+                if cleanup_idxs:
+                    msg += f"；超纲词清理改写 {cleaned} 段" + (f"（{cbefore} → {cafter} 个）" if cbefore else "")
+                job["message"] = msg
     except ai.AIError as e:
         job["status"] = "error"
         job["error"] = str(e)
@@ -664,7 +901,7 @@ def run_job(book_id: str, chapter_idxs: list, force: bool):
             ACTIVE_JOB["book_id"] = None
 
 
-def start_job(book_id: str, chapter_idxs: list, force: bool, service_id=None) -> dict:
+def start_job(book_id: str, chapter_idxs: list, force: bool, service_id=None, cleanup_only: bool = False) -> dict:
     with LOCK:
         if ACTIVE_JOB.get("book_id"):
             other = ACTIVE_JOB["book_id"]
@@ -675,17 +912,20 @@ def start_job(book_id: str, chapter_idxs: list, force: bool, service_id=None) ->
         n = len(book.get("chapters", []))
         idxs = sorted({int(i) for i in chapter_idxs if 0 <= int(i) < n})
         if not idxs:
-            raise RuntimeError("没有需要翻译的章节")
+            raise RuntimeError("没有需要处理的章节")
         job = {
             "book_id": book_id, "status": "running", "total_batches": 0, "done_batches": 0,
             "total_chapters": 0, "completed_chapters": 0, "current_chapter": None,
             "chapter_progress": None, "message": "准备中…", "error": "", "last_error": "",
             "failed": 0, "cancel": False, "started": now(), "finished": None,
             "chapter_idxs": idxs, "service_id": service_id, "service_name": "", "service_model": "",
+            "phase": "cleanup" if cleanup_only else "translate", "cleanup_only": bool(cleanup_only),
+            "cleanup_total": 0, "cleanup_done": 0, "cleaned_paragraphs": 0,
+            "cleaned_before": 0, "cleaned_after": 0, "cleanup_failed": 0,
         }
         JOBS[book_id] = job
         ACTIVE_JOB["book_id"] = book_id
-    t = threading.Thread(target=run_job, args=(book_id, idxs, force), daemon=True)
+    t = threading.Thread(target=run_job, args=(book_id, idxs, force, cleanup_only), daemon=True)
     t.start()
     return job
 
@@ -948,6 +1188,20 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 words = load_vocab()
             return self.json_out({"words": words})
+
+        if path == "/api/notes":
+            with LOCK:
+                data = load_notes()
+                books = []
+                for bid in list_book_ids():
+                    try:
+                        b = get_book(bid)
+                        books.append({"id": bid, "title": b.get("title", "")})
+                    except Exception:
+                        continue
+                items = sorted(data["items"], key=lambda x: x.get("updated_at") or x.get("created_at") or 0, reverse=True)
+                book_notes = sorted(data["books"].values(), key=lambda x: x.get("updated_at") or 0, reverse=True)
+            return self.json_out({"items": items, "book_notes": book_notes, "books": books})
 
         if path == "/api/stats":
             exam = load_config()["exam"]
@@ -1218,6 +1472,8 @@ class Handler(BaseHTTPRequestHandler):
                         svc["updated_at"] = now()
                 if body.get("exam") in dict_service.EXAMS:
                     cfg["exam"] = body["exam"]
+                if body.get("beyond_policy") in ("allow", "disallow"):
+                    cfg["beyond_policy"] = body["beyond_policy"]
                 save_config(cfg)
                 pub = public_config(cfg)
             return self.json_out({"ok": True, "config": pub})
@@ -1442,6 +1698,11 @@ class Handler(BaseHTTPRequestHandler):
                     book["title"] = body["title"].strip()[:80]
                 if body.get("exam") in dict_service.EXAMS:
                     book["exam"] = body["exam"]
+                if "beyond_policy" in body and body.get("beyond_policy") in ("", "allow", "disallow"):
+                    if body.get("beyond_policy"):
+                        book["beyond_policy"] = body["beyond_policy"]
+                    else:
+                        book.pop("beyond_policy", None)
                 if isinstance(body.get("glossary"), str):
                     book["glossary"] = body["glossary"][:8000]
                 if "service_id" in body:
@@ -1543,7 +1804,13 @@ class Handler(BaseHTTPRequestHandler):
                 chapters = book.get("chapters", [])
                 n = len(chapters)
                 mode = body.get("mode") or "list"
-                if mode == "remaining":
+                cleanup_only = (mode == "cleanup")
+                if cleanup_only:
+                    if body.get("chapters"):
+                        idxs = [int(i) for i in (body.get("chapters") or [])]
+                    else:
+                        idxs = [i for i, c in enumerate(chapters) if chapter_status(c, book_lang(book)) in ("done", "partial")]
+                elif mode == "remaining":
                     lang_ = book_lang(book)
                     idxs = [i for i, c in enumerate(chapters) if chapter_status(c, lang_) != "done"]
                 elif mode == "all":
@@ -1565,7 +1832,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not sid:
                     sid = book.get("service_id") or None
             try:
-                job = start_job(bid, idxs, force, sid)
+                job = start_job(bid, idxs, force, sid, cleanup_only=cleanup_only)
             except RuntimeError as e:
                 return self.error(str(e), 409)
             return self.json_out({"ok": True, "job": dict(job)})
@@ -1686,6 +1953,71 @@ class Handler(BaseHTTPRequestHandler):
                 save_stats(st)
                 total = rd["total"]
             return self.json_out({"ok": True, "added": sec, "total": total})
+
+        if path == "/api/notes":
+            body = self.read_json()
+            action = body.get("action") or "list"
+            with LOCK:
+                data = load_notes()
+                if action == "add":
+                    ent = {
+                        "id": "n" + uuid.uuid4().hex[:12],
+                        "book_id": str(body.get("book_id") or "")[:40],
+                        "book_title": str(body.get("book_title") or "")[:80],
+                        "chapter": max(0, int(body.get("chapter") or 0)),
+                        "chapter_title": str(body.get("chapter_title") or "")[:80],
+                        "para": max(0, int(body.get("para") or 0)),
+                        "quote_en": str(body.get("quote_en") or "")[:2000],
+                        "quote_zh": str(body.get("quote_zh") or "")[:2000],
+                        "note": str(body.get("note") or "")[:20000],
+                        "created_at": now(), "updated_at": now(),
+                    }
+                    data["items"].append(ent)
+                    save_notes(data)
+                    return self.json_out({"ok": True, "item": ent})
+                if action == "update":
+                    nid = str(body.get("id") or "")
+                    ent = next((x for x in data["items"] if x.get("id") == nid), None)
+                    if ent is None:
+                        return self.error("笔记不存在", 404)
+                    if "note" in body:
+                        ent["note"] = str(body.get("note") or "")[:20000]
+                    if "quote_en" in body:
+                        ent["quote_en"] = str(body.get("quote_en") or "")[:2000]
+                    if "quote_zh" in body:
+                        ent["quote_zh"] = str(body.get("quote_zh") or "")[:2000]
+                    ent["updated_at"] = now()
+                    save_notes(data)
+                    return self.json_out({"ok": True, "item": ent})
+                if action == "delete":
+                    nid = str(body.get("id") or "")
+                    before = len(data["items"])
+                    data["items"] = [x for x in data["items"] if x.get("id") != nid]
+                    if len(data["items"]) != before:
+                        save_notes(data)
+                    return self.json_out({"ok": True, "count": len(data["items"])})
+                if action == "save_book":
+                    bid = str(body.get("book_id") or "")[:40]
+                    if not bid:
+                        return self.error("缺少书籍")
+                    content = str(body.get("content") or "")[:100000]
+                    if content.strip():
+                        data["books"][bid] = {
+                            "book_id": bid,
+                            "book_title": str(body.get("book_title") or "")[:80],
+                            "content": content,
+                            "updated_at": now(),
+                        }
+                    else:
+                        data["books"].pop(bid, None)
+                    save_notes(data)
+                    return self.json_out({"ok": True, "book_note": data["books"].get(bid)})
+                if action == "delete_book":
+                    bid = str(body.get("book_id") or "")
+                    data["books"].pop(bid, None)
+                    save_notes(data)
+                    return self.json_out({"ok": True})
+                return self.error("未知操作")
 
         if path == "/api/vocab":
             body = self.read_json()

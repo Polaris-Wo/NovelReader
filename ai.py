@@ -227,6 +227,40 @@ def translation_messages(exam_key: str, book_title: str, chapter_title: str, glo
     return [{"role": "system", "content": sys}, {"role": "user", "content": user}]
 
 
+def rewrite_messages(exam_key: str, book_title: str, chapter_title: str, glossary: str, items: list) -> list:
+    """超纲词重写：给「中文原文 + 当前英文译文 + 本段超纲词列表」，只替换超纲词。"""
+    exam = EXAMS.get(exam_key) or EXAMS["cet4"]
+    name = exam["name"]
+    sys = f"""你是一位资深的英文分级读物编辑。下面的段落已经翻译成英文，但还残留一些超出「{name}」考纲的词。请对照中文原文，把这些超纲词换成考纲内的常用表达。
+
+【难度要求 · {name}】
+{exam['hint']}
+
+【改写规则】
+1. 必须对照中文原文核对意思，保持情节、人物、细节、时态和语气不变，不增删内容。
+2. 只替换列出的超纲词；其他词尽量保持原样，不要整段重写。
+3. 人名、地名、门派、功法、法宝和术语表里的专有名词保持原样，不要替换。
+4. 如果某个超纲词无法在不损害原意的情况下替换，可以保留原词，不要硬换成不自然或不准确的表达。
+5. 严格保持段落一一对应，id 与输入一致；只输出一个合法的 JSON 对象，不要代码块标记或解释。
+
+【输出格式】
+{{"paragraphs": [{{"id": 0, "en": "改写后的第 0 段英文"}}]}}"""
+    payload = {
+        "book_title": book_title,
+        "chapter_title": chapter_title,
+        "paragraphs": [
+            {"id": it["id"], "zh": it.get("zh", ""), "en": it["en"], "beyond_words": it.get("beyond") or []}
+            for it in items
+        ],
+    }
+    if glossary.strip():
+        payload["glossary"] = glossary.strip()
+    user = ("请逐段改写下面的段落，只替换超纲词，输出 JSON。\n\n```json\n"
+            + json.dumps(payload, ensure_ascii=False)
+            + "\n```")
+    return [{"role": "system", "content": sys}, {"role": "user", "content": user}]
+
+
 def parse_translation_response(text: str, expected_ids: list):
     """返回 (title_en or None, {id: en})。解析失败抛 ValueError。"""
     t = (text or "").strip()
