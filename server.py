@@ -33,6 +33,7 @@ RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("NOVELREADER_DATA") or os.path.join(ROOT, "data")
 BOOKS_DIR = os.path.join(DATA_DIR, "books")
+COVERS_DIR = os.path.join(DATA_DIR, "covers")
 STATIC_DIR = os.path.join(ROOT, "static")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 VOCAB_PATH = os.path.join(DATA_DIR, "vocab.json")
@@ -239,6 +240,43 @@ def get_book(book_id: str) -> dict:
     return book
 
 
+COVER_EXTS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+
+
+def cover_ext_of(data: bytes, mime: str = "") -> str:
+    """按文件头识别封面图片格式，只接受 png / jpg / webp / gif。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    m = (mime or "").lower()
+    if "png" in m:
+        return "png"
+    if "jpeg" in m or "jpg" in m:
+        return "jpg"
+    if "webp" in m:
+        return "webp"
+    if "gif" in m:
+        return "gif"
+    raise ValueError("封面只支持 png / jpg / webp / gif 图片")
+
+
+def cover_path(book_id: str, ext: str) -> str:
+    return os.path.join(COVERS_DIR, f"{book_id}.{ext}")
+
+
+def remove_cover_files(book_id: str):
+    for ext in COVER_EXTS:
+        try:
+            os.remove(cover_path(book_id, ext))
+        except FileNotFoundError:
+            pass
+
+
 def list_book_ids():
     if not os.path.isdir(BOOKS_DIR):
         return []
@@ -297,6 +335,8 @@ def book_summary(book: dict) -> dict:
         "source_type": book.get("source_type", ""),
         "glossary": book.get("glossary", ""),
         "service_id": book.get("service_id", ""),
+        "has_cover": bool(book.get("cover_ext")),
+        "cover_updated_at": book.get("cover_updated_at", 0),
         "job_running": job_running,
         "online_job": ojob if (ojob and ojob.get("status") == "running") else None,
         "total_chars": sum(len("".join(c.get("paragraphs", []))) for c in chapters),
@@ -1052,6 +1092,20 @@ class Handler(BaseHTTPRequestHandler):
             job = JOBS.get(m.group(1))
             return self.json_out({"job": job})
 
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/cover$", path)
+        if m:
+            with LOCK:
+                book = get_book(m.group(1))
+                ext = book.get("cover_ext") or ""
+            if ext not in COVER_EXTS:
+                return self.error("这本书还没有封面", 404)
+            fp = cover_path(m.group(1), ext)
+            if not os.path.isfile(fp):
+                return self.error("封面图片不存在", 404)
+            with open(fp, "rb") as f:
+                data = f.read()
+            return self._send(200, data, COVER_EXTS[ext])
+
         m = re.match(r"^/api/book/(b[0-9a-f]+)$", path)
         if m:
             with LOCK:
@@ -1703,6 +1757,8 @@ class Handler(BaseHTTPRequestHandler):
                         book["beyond_policy"] = body["beyond_policy"]
                     else:
                         book.pop("beyond_policy", None)
+                if isinstance(body.get("author"), str):
+                    book["author"] = body["author"].strip()[:80]
                 if isinstance(body.get("glossary"), str):
                     book["glossary"] = body["glossary"][:8000]
                 if "service_id" in body:
@@ -1711,6 +1767,45 @@ class Handler(BaseHTTPRequestHandler):
                 save_book(book)
                 summary = book_summary(book)
             return self.json_out({"ok": True, "book": summary})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/cover$", path)
+        if m:
+            body = self.read_json()
+            bid = m.group(1)
+            with LOCK:
+                book = get_book(bid)
+                if body.get("clear"):
+                    old_ext = book.pop("cover_ext", None)
+                    book.pop("cover_updated_at", None)
+                    if old_ext in COVER_EXTS:
+                        try:
+                            os.remove(cover_path(bid, old_ext))
+                        except FileNotFoundError:
+                            pass
+                    save_book(book)
+                    return self.json_out({"ok": True, "book": book_summary(book)})
+                try:
+                    data = base64.b64decode(body.get("data_b64") or "")
+                except Exception:
+                    raise ValueError("封面图片读取失败")
+                if not data:
+                    raise ValueError("封面图片是空的")
+                if len(data) > 8 * 1024 * 1024:
+                    raise ValueError("封面图片太大了（最大 8MB）")
+                ext = cover_ext_of(data, str(body.get("mime") or ""))
+                os.makedirs(COVERS_DIR, exist_ok=True)
+                old_ext = book.get("cover_ext")
+                if old_ext in COVER_EXTS and old_ext != ext:
+                    try:
+                        os.remove(cover_path(bid, old_ext))
+                    except FileNotFoundError:
+                        pass
+                with open(cover_path(bid, ext), "wb") as f:
+                    f.write(data)
+                book["cover_ext"] = ext
+                book["cover_updated_at"] = int(now() * 1000)
+                save_book(book)
+                return self.json_out({"ok": True, "book": book_summary(book)})
 
         m = re.match(r"^/api/book/(b[0-9a-f]+)/append$", path)
         if m:
@@ -1792,6 +1887,7 @@ class Handler(BaseHTTPRequestHandler):
                     os.remove(_book_path(bid))
                 except FileNotFoundError:
                     pass
+                remove_cover_files(bid)
             return self.json_out({"ok": True})
 
         m = re.match(r"^/api/book/(b[0-9a-f]+)/translate$", path)

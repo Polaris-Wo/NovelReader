@@ -695,9 +695,36 @@ def run():
         c5 = call(f"/api/book/{abid}/chapter/5")
         check(c2["status"] == "done" and c2["en"][0].startswith("EN[") and c5["paragraphs"] == ["己的新内容。"] and c5["status"] == "none", f"translated chapter kept after append: {c2['status']} / new {c5['status']}")
 
+        print("== 书籍信息 / 封面 ==")
+        png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        upd = call(f"/api/book/{eid}/update", {"author": "测试作者"})
+        check(upd["book"]["author"] == "测试作者", "book author saved")
+        r = call(f"/api/book/{eid}/cover", {"data_b64": png_b64, "mime": "image/png"})
+        check(r["book"]["has_cover"] is True and r["book"]["cover_updated_at"] > 0, f"cover uploaded: {r['book'].get('has_cover')}")
+        with urllib.request.urlopen(f"{base}/api/book/{eid}/cover", timeout=30) as cr:
+            body = cr.read()
+            check(cr.status == 200 and cr.headers.get("Content-Type") == "image/png" and body.startswith(b"\x89PNG"), "cover served as png")
+        try:
+            call(f"/api/book/{eid}/cover", {"data_b64": base64.b64encode(b"not an image").decode(), "mime": "text/plain"})
+            check(False, "bad cover should fail")
+        except urllib.error.HTTPError as e:
+            check(e.code == 400, f"bad cover 400 got {e.code}")
+        r = call(f"/api/book/{eid}/cover", {"data_b64": png_b64, "mime": "image/png"})
+        r = call(f"/api/book/{eid}/cover", {"clear": True})
+        check(r["book"]["has_cover"] is False, "cover cleared")
+        try:
+            call(f"/api/book/{eid}/cover")
+            check(False, "cleared cover should 404")
+        except urllib.error.HTTPError as e:
+            check(e.code == 404, f"cleared cover 404 got {e.code}")
+        call(f"/api/book/{eid}/cover", {"data_b64": png_b64, "mime": "image/png"})
+        cover_file = os.path.join(tmp, "covers", f"{eid}.png")
+        check(os.path.isfile(cover_file), "cover file written")
+
         print("== 删除 ==")
         r = call(f"/api/book/{eid}/delete", {})
         check(r["ok"], "delete epub book")
+        check(not os.path.exists(cover_file), "cover file removed with book")
         st = call("/api/state")
         ids = [b["id"] for b in st["books"]]
         check(eid not in ids and bid in ids and mid in ids, "books after delete")

@@ -294,6 +294,8 @@ async function main() {
     await ev(`location.hash = '#/library'`);
     await waitFor(`!!document.querySelector('.book-card')`, 8000, 'library with book');
     check('书库显示书籍卡片与考纲标签', await ev(`document.querySelector('.book-card .book-title').textContent.length > 0 && document.querySelector('.book-card .tag').textContent.includes('四级')`));
+    check('书库右上角只保留「藏书」统计（去掉已译 / 生词）', await ev(`(() => { const cs = [...document.querySelectorAll('#lib-stats .stat-chip')]; return cs.length === 1 && cs[0].textContent.includes('藏书'); })()`));
+    check('书库卡片：没有「继续阅读」按钮，有「书籍设置」按钮，进度显示已读章数', await ev(`(() => { const c = document.querySelector('.book-card'); return !c.querySelector('[data-act="read"]') && !!c.querySelector('[data-act="info"]') && c.querySelector('.progress-line').innerText.includes('已读') && c.querySelector('.progress-line').innerText.includes('/'); })()`));
     await shot('03-library.png');
 
     // 3.5) 追更：给连载中的书追加章节（粘贴文本，自动跳过已有章节）
@@ -316,9 +318,10 @@ async function main() {
     const bk1 = await (await fetch(`${base}/api/book/${bookId}`)).json();
     check('术语表已保存', bk1.book.glossary.includes('林峰=Lin Feng'));
 
-    // 8) 进入阅读器：未翻译状态
-    await ev(`document.querySelector('.book-card [data-act="read"]').click()`);
+    // 8) 进入阅读器：未翻译状态（点击书籍卡片本身即可继续阅读）
+    await ev(`document.querySelector('.book-card .book-title').click()`);
     await waitFor(`!!document.querySelector('#chapter .untranslated-card')`, 8000, 'reader untranslated');
+    check('点击书籍卡片直接进入上次读到的章节（无需继续阅读按钮）', await ev(`location.hash.startsWith('#/book/') && !document.querySelector('.book-card')`));
     check('阅读器骨架 + 目录 + 未翻译面板', await ev(`document.querySelectorAll('.toc-item').length === ${ch0 !== null ? 'document.querySelectorAll(".toc-item").length' : 0} && document.querySelectorAll('.toc-item').length >= 3 && !!document.querySelector('.reader-toolbar')`));
     await shot('05-reader-untranslated.png');
     check('阅读器：左侧导航高亮「书库」而非「首页」，「← 书库」链接指向 #/library', await ev(`document.querySelector('#rail [data-nav="library"]').classList.contains('active') && !document.querySelector('#rail [data-nav="home"]').classList.contains('active') && document.querySelector('#reader-back').getAttribute('href') === '#/library'`));
@@ -611,6 +614,39 @@ async function main() {
     await waitFor(`!!document.querySelector('#mode-seg') && document.querySelectorAll('.toc-item').length === 2`, 8000, 'paste imported reader');
     check('粘贴文本导入：自动按「第X章」分成 2 章并进入阅读器', await ev(`document.querySelector('#tb-title').textContent.includes('粘贴的短篇') && document.querySelector('.toc-item.active .toc-name').textContent.includes('第一章')`));
     await shot('17-paste-reader.png');
+
+    // 14.52) 目录「翻译章节」选择器：指定只翻译第 2 章
+    await ev(`document.querySelector('#toc-tr-all').click()`);
+    await waitFor(`!!document.querySelector('#tr-range-box')`, 5000, 'translate picker');
+    check('目录「翻译章节…」弹窗：可选未完成 / 指定范围 / 重译全部', await ev(`document.querySelectorAll('.tr-opt').length === 3 && !document.querySelector('#tr-range-box').hidden === false`));
+    await ev(`document.querySelector('.tr-opt[data-trmode="range"]').click()`);
+    await setVal('#tr-start', '2');
+    await setVal('#tr-end', '2');
+    await sleep(120);
+    const tpInfo = await ev(`({ sum: document.querySelector('#tr-summary').textContent, hint: document.querySelector('#tr-range-hint').textContent })`);
+    check(`指定章节范围：只翻译第 2 章（${tpInfo.sum}）`, tpInfo.sum.includes('将翻译 1 章') && tpInfo.hint.includes('第 2～2 章'), JSON.stringify(tpInfo));
+    await shot('17b-translate-picker.png');
+    await ev(`document.querySelector('#tp-submit').click()`);
+    await waitFor(`document.querySelector('#toc-done') && document.querySelector('#toc-done').textContent === '1' && !document.querySelector('.job-card')`, 45000, 'range translate done');
+    check('只翻译选中的第 2 章：第 1 章保持未译，第 2 章已译完', await ev(`document.querySelectorAll('.toc-item')[1].querySelector('.toc-st').textContent === '' && document.querySelectorAll('.toc-item')[0].querySelector('.toc-st').textContent === '未译'`));
+
+    // 14.53) 书库：书籍设置弹窗（书名 / 作者 / 上传封面）
+    await ev(`location.hash = '#/library'`);
+    await waitFor(`!!document.querySelector('#lib-search')`, 8000, 'library for book info');
+    await ev(`(() => { const c = [...document.querySelectorAll('.book-card')].find((x) => x.querySelector('.book-title').textContent.includes('粘贴的短篇')); c.querySelector('[data-act="info"]').click(); })()`);
+    await waitFor(`!!document.querySelector('#bi-title')`, 5000, 'book info modal');
+    check('书籍设置弹窗：可改书名 / 作者 / 上传或移除封面', await ev(`document.querySelector('#bi-title').value === '粘贴的短篇' && !!document.querySelector('#bi-author') && !!document.querySelector('#bi-pick') && !!document.querySelector('#bi-clear')`));
+    await setVal('#bi-author', '佚名');
+    await ev(`(() => { const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='; const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); const f = new File([u8], 'cover.png', { type: 'image/png' }); const dt = new DataTransfer(); dt.items.add(f); const inp = document.querySelector('#bi-file'); inp.files = dt.files; inp.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`!!document.querySelector('#bi-cover-preview img')`, 4000, 'cover preview');
+    await shot('17c-book-info-modal.png');
+    await ev(`document.querySelector('#bi-save').click()`);
+    await waitFor(`!document.querySelector('#bi-title') && !!document.querySelector('.book-card .bc-img')`, 8000, 'cover saved');
+    const covInfo = await ev(`(() => { const c = [...document.querySelectorAll('.book-card')].find((x) => x.querySelector('.book-title').textContent.includes('粘贴的短篇')); const img = c.querySelector('.bc-img'); return { id: c.dataset.id, w: img ? img.naturalWidth : 0, src: img ? img.getAttribute('src') : '' }; })()`);
+    const covBook = await (await fetch(`${base}/api/book/${covInfo.id}`)).json();
+    const covRes = await fetch(`${base}/api/book/${covInfo.id}/cover`);
+    check('保存书籍封面：卡片显示上传的封面图，作者已保存，封面接口可访问', covInfo.w > 0 && covInfo.src.includes('/cover?') && covBook.book.has_cover && covBook.book.author === '佚名' && covRes.status === 200 && covRes.headers.get('content-type') === 'image/png', JSON.stringify({ covInfo, author: covBook.book.author, has: covBook.book.has_cover, st: covRes.status }));
+    await shot('17d-library-cover.png');
 
     // 14.55) 首页公版书库搜索：Gutenberg 英文原版 + 维基文库多回作品
     await ev(`location.hash = '#/'`);

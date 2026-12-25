@@ -158,7 +158,7 @@ async function main() {
     check('书库卡片渲染（封面 / 考纲 / 进度 / 按钮）', await ev(`!!document.querySelector('.book-cover .bc-char') && !!document.querySelector('.book-card .tag') && document.querySelectorAll('.book-card .btn').length === 4 && !!document.querySelector('.book-card [data-act="append"]')`));
     await shot('e04-desktop-library-book.png');
 
-    await ev(`document.querySelector('.book-card [data-act="read"]').click()`);
+    await ev(`document.querySelector('.book-card .book-title').click()`);
     await waitFor(`!!document.querySelector('.untranslated-card')`, 8000, 'reader untranslated');
     await sleep(250);
     check('阅读器：目录面板 + 工具栏 + 未翻译面板', await ev(`document.querySelectorAll('.toc-item').length === 2 && !!document.querySelector('#mode-seg') && !!document.querySelector('.reader-scroll')`));

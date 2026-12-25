@@ -371,10 +371,7 @@ function renderBooksGrid() {
   if (cnt) cnt.textContent = `${books.length} 本`;
   const stats = $('#lib-stats');
   if (stats) {
-    const doneCh = books.reduce((a, b) => a + (b.translated_count || 0), 0);
-    stats.innerHTML = `<span class="stat-chip">藏书 <b>${books.length}</b> 本</span>
-      <span class="stat-chip">已译 <b>${doneCh}</b> 章</span>
-      <span class="stat-chip">生词 <b>${(S.vocabWords || []).length}</b> 个</span>`;
+    stats.innerHTML = `<span class="stat-chip">藏书 <b>${books.length}</b> 本</span>`;
   }
   if (!books.length) {
     grid.innerHTML = `<div class="empty empty-shelf">书架还是空的<br><span class="muted">点右上角「＋ 添加书籍」导入本地文件 / 粘贴文本 / 网页链接；也可以到首页搜索公版书库</span><br><button class="btn primary" data-act="add-book" style="margin-top:14px">${ic('plus')} 添加第一本书</button></div>`;
@@ -382,26 +379,34 @@ function renderBooksGrid() {
   }
   const activeJob = S.state.active_job;
   grid.innerHTML = books.map((b) => {
-    const pct = b.chapter_count ? Math.round(((b.translated_count + b.partial_count * 0.5) / b.chapter_count) * 100) : 0;
+    const readDone = b.last_read_at ? Math.min(b.chapter_count || 0, (b.last_chapter || 0) + 1) : 0;
+    const pct = b.chapter_count ? Math.round((readDone / b.chapter_count) * 100) : 0;
     const job = activeJob && activeJob.book_id === b.id && activeJob.status === 'running' ? activeJob : null;
     const statusText = job
       ? `翻译中 ${job.done_batches}/${job.total_batches || '…'} 批`
-      : (b.lang === 'en' ? `英文原版 · 共 ${b.chapter_count} 章` : `已译 ${b.translated_count}/${b.chapter_count} 章${b.partial_count ? `（${b.partial_count} 章部分）` : ''}`);
-    return `<article class="book-card" data-id="${b.id}">
-      <div class="book-cover" style="--h:${hashHue(b.id + b.title)}"><span class="bc-char">${esc((b.title || '书').trim().slice(0, 1))}</span></div>
+      : `已读 ${readDone}/${b.chapter_count} 章`;
+    return `<article class="book-card" data-id="${b.id}" title="点击继续阅读">
+      ${bookCoverHtml(b)}
       <div class="book-info">
         <h3 class="book-title" title="${escAttr(b.title)}">${esc(b.title)}</h3>
         <div class="book-meta"><span>${b.chapter_count} 章</span><span>·</span><span>${formatChars(b.total_chars)}字</span><span>·</span>${b.lang === 'en' ? '<span class="tag orig">英文原版</span>' : ''}<span class="tag">${esc(examName(b.exam))}</span></div>
         <div class="progress-line"><div class="bar"><i style="width:${pct}%"></i></div><span>${statusText}</span></div>
         <div class="book-actions">
-          <button class="btn primary small" data-act="read">${b.last_read_at ? '继续阅读' : '开始阅读'}</button>
           <button class="btn small" data-act="append" title="连载中的书：把新写的章节粘贴/导入进来，追加到这本书末尾">追加章节</button>
           <button class="btn small" data-act="manage">翻译设置</button>
+          <button class="btn small" data-act="info">书籍设置</button>
           <button class="btn ghost small danger" data-act="delete">删除</button>
         </div>
       </div>
     </article>`;
   }).join('');
+}
+
+function bookCoverHtml(b, extraStyle = '') {
+  if (b.has_cover) {
+    return `<div class="book-cover has-img" style="${extraStyle}" ><img class="bc-img" src="/api/book/${b.id}/cover?v=${b.cover_updated_at || 0}" alt=""></div>`;
+  }
+  return `<div class="book-cover" style="--h:${hashHue(b.id + b.title)};${extraStyle}"><span class="bc-char">${esc((b.title || '书').trim().slice(0, 1))}</span></div>`;
 }
 
 function abToB64(buf) {
@@ -580,6 +585,209 @@ function openManageModal(bookId) {
       await startTranslate(bookId, { mode: 'remaining' });
     };
   }
+}
+
+function openBookInfoModal(bookId) {
+  const b = ((S.state && S.state.books) || []).find((x) => x.id === bookId);
+  if (!b) return;
+  let picked = null;        // { data_b64, mime, name }
+  let clearCover = false;
+  const initialCover = b.has_cover ? `/api/book/${b.id}/cover?v=${b.cover_updated_at || 0}` : '';
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>书籍设置</h3><button class="icon-btn" id="bi-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="cover-edit">
+          <div class="cover-preview" id="bi-cover-preview">${initialCover ? `<img src="${initialCover}" alt="">` : `<span>${esc((b.title || '书').trim().slice(0, 1))}</span>`}</div>
+          <div class="cover-edit-main">
+            <b>书籍封面</b>
+            <span class="sub">支持 png / jpg / webp / gif，建议竖版（约 3:4），最大 8MB</span>
+            <div class="row">
+              <button class="btn small" id="bi-pick">${ic('upload')} 选择图片</button>
+              <button class="btn ghost small danger" id="bi-clear" ${initialCover ? '' : 'hidden'}>移除封面</button>
+            </div>
+            <span class="hint" id="bi-cover-name"></span>
+            <input type="file" id="bi-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          </div>
+        </div>
+        <label class="field"><span>书名</span><input id="bi-title" type="text" value="${escAttr(b.title)}"></label>
+        <label class="field"><span>作者 <span class="sub">可选</span></span><input id="bi-author" type="text" value="${escAttr(b.author || '')}" placeholder="例如：鲁迅"></label>
+        <p class="hint">翻译相关的设置（考纲、模型服务、术语表、超纲词）在「翻译设置」里修改。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="bi-cancel">取消</button>
+        <button class="btn primary" id="bi-save">保存</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#bi-close').onclick = close;
+  $('#bi-cancel').onclick = close;
+  const fi = $('#bi-file');
+  const preview = $('#bi-cover-preview');
+  const nameEl = $('#bi-cover-name');
+  const clearBtn = $('#bi-clear');
+  $('#bi-pick').onclick = () => fi.click();
+  clearBtn.onclick = () => {
+    picked = null;
+    clearCover = true;
+    fi.value = '';
+    preview.innerHTML = `<span>${esc(($('#bi-title').value || '书').trim().slice(0, 1))}</span>`;
+    nameEl.textContent = '保存后将移除封面';
+    clearBtn.hidden = true;
+  };
+  fi.onchange = () => {
+    const f = (fi.files || [])[0];
+    fi.value = '';
+    if (!f) return;
+    if (!/^image\/(png|jpeg|webp|gif)$/i.test(f.type) && !/\.(png|jpe?g|webp|gif)$/i.test(f.name)) { toast('请选择 png / jpg / webp / gif 图片', 'error'); return; }
+    if (f.size > 8 * 1024 * 1024) { toast('图片太大了（最大 8MB）', 'error'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const buf = reader.result;
+      picked = { data_b64: abToB64(buf), mime: f.type || '', name: f.name };
+      clearCover = false;
+      preview.innerHTML = `<img src="data:${esc(f.type || 'image/png')};base64,${picked.data_b64}" alt="">`;
+      nameEl.textContent = `已选择：${f.name}`;
+      clearBtn.hidden = false;
+    };
+    reader.onerror = () => toast('图片读取失败', 'error');
+    reader.readAsArrayBuffer(f);
+  };
+  $('#bi-save').onclick = async () => {
+    const btn = $('#bi-save');
+    btn.disabled = true;
+    try {
+      await api(`/api/book/${bookId}/update`, {
+        title: $('#bi-title').value.trim(),
+        author: $('#bi-author').value.trim(),
+      });
+      if (picked) await api(`/api/book/${bookId}/cover`, picked);
+      else if (clearCover) await api(`/api/book/${bookId}/cover`, { clear: true });
+      close();
+      await refreshState();
+      if (S.view === 'library') {
+        if (S.searchResults) { /* 搜索结果页不动 */ } else renderBooksGrid();
+      } else if (S.view === 'home') renderHome();
+      toast('书籍信息已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+      btn.disabled = false;
+    }
+  };
+  $('#bi-title').focus();
+}
+
+function openTranslatePicker() {
+  if (!R.meta || !R.bookId) return;
+  if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); return; }
+  const chapters = R.meta.chapters || [];
+  const n = chapters.length;
+  if (!n) return;
+  const doneCount = chapters.filter((c) => c.status === 'done').length;
+  const remainingCount = n - doneCount;
+  const cur = R.idx + 1;
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>翻译章节 · 《${esc(R.meta.book.title)}》</h3><button class="icon-btn" id="tp-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="hint" style="margin:0">共 <b>${n}</b> 章 · 已译完 <b>${doneCount}</b> 章 · 未完成 <b>${remainingCount}</b> 章（未译 / 部分）</div>
+        <div class="tr-opts">
+          <button type="button" class="exam-opt tr-opt on" data-trmode="remaining">
+            <b>翻译未完成章节</b><span>${remainingCount ? `把还没翻译完的 ${remainingCount} 章全部接着翻完` : '所有章节都已经翻译完了'}</span>
+          </button>
+          <button type="button" class="exam-opt tr-opt" data-trmode="range">
+            <b>指定章节范围</b><span>只翻译某一章，或从第 A 章到第 B 章（可以跳过已译完的）</span>
+          </button>
+          <button type="button" class="exam-opt tr-opt" data-trmode="all">
+            <b>重译全部章节</b><span>覆盖已有的译文，共 ${n} 章；会消耗更多 AI 额度</span>
+          </button>
+        </div>
+        <div class="tr-range" id="tr-range-box" hidden>
+          <div class="row tr-range-row">
+            <label>从第 <input id="tr-start" type="number" min="1" max="${n}" value="${cur}"> 章</label>
+            <label>到第 <input id="tr-end" type="number" min="1" max="${n}" value="${cur}"> 章</label>
+            <button type="button" class="btn small ghost" id="tr-this">只翻当前章（第 ${cur} 章）</button>
+          </div>
+          <label class="tr-check"><input type="checkbox" id="tr-force"> 范围内已译完的也重新翻译（覆盖原译文）</label>
+          <div class="hint" id="tr-range-hint"></div>
+        </div>
+        <p class="hint" id="tr-summary" style="margin:0"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="tp-cancel">取消</button>
+        <button class="btn primary" id="tp-submit">开始翻译</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#tp-close').onclick = close;
+  $('#tp-cancel').onclick = close;
+  let mode = 'remaining';
+  const startEl = $('#tr-start');
+  const endEl = $('#tr-end');
+  const forceEl = $('#tr-force');
+  const rangeBox = $('#tr-range-box');
+  const hintEl = $('#tr-range-hint');
+  const summaryEl = $('#tr-summary');
+  const clampCh = (v, dflt) => {
+    const x = Math.round(Number(v));
+    if (!Number.isFinite(x)) return dflt;
+    return Math.min(n, Math.max(1, x));
+  };
+  const rangeInfo = () => {
+    let a = clampCh(startEl.value, 1);
+    let z = clampCh(endEl.value, n);
+    if (a > z) [a, z] = [z, a];
+    const list = [];
+    const inRange = chapters.slice(a - 1, z);
+    const force = !!forceEl.checked;
+    for (const c of inRange) {
+      if (force || c.status !== 'done') list.push(c.index);
+    }
+    return { a, z, list, force, total: inRange.length, done: inRange.filter((c) => c.status === 'done').length };
+  };
+  const refresh = () => {
+    $$('.tr-opt').forEach((b) => b.classList.toggle('on', b.dataset.trmode === mode));
+    rangeBox.hidden = mode !== 'range';
+    if (mode === 'remaining') {
+      summaryEl.textContent = remainingCount
+        ? `将翻译 ${remainingCount} 章未完成章节（未译 / 部分），已译完的 ${doneCount} 章会跳过。`
+        : '所有章节都已经翻译完成了；可以选择「指定章节范围」或「重译全部章节」。';
+    } else if (mode === 'all') {
+      summaryEl.textContent = `将重译全部 ${n} 章，已有译文会被覆盖。`;
+    } else {
+      const ri = rangeInfo();
+      hintEl.textContent = `第 ${ri.a}～${ri.z} 章共 ${ri.total} 章，其中已译完 ${ri.done} 章` + (ri.force ? '（已勾选重译）' : '，默认跳过');
+      summaryEl.textContent = ri.list.length
+        ? `将翻译 ${ri.list.length} 章。`
+        : (ri.total ? '所选范围内的章节都已译完；勾选「范围内已译完的也重新翻译」可覆盖重译。' : '请输入有效的章节范围。');
+    }
+  };
+  $$('.tr-opt').forEach((b) => { b.onclick = () => { mode = b.dataset.trmode; refresh(); }; });
+  [startEl, endEl].forEach((el) => el.addEventListener('input', refresh));
+  forceEl.addEventListener('change', refresh);
+  $('#tr-this').onclick = () => { startEl.value = cur; endEl.value = cur; refresh(); };
+  refresh();
+  $('#tp-submit').onclick = () => {
+    let payload;
+    if (mode === 'remaining') {
+      if (!remainingCount) { toast('所有章节都已经翻译完成了', ''); return; }
+      payload = { mode: 'remaining' };
+    } else if (mode === 'all') {
+      payload = { mode: 'all', force: true };
+    } else {
+      const ri = rangeInfo();
+      if (ri.list.length === 0) { toast('所选范围内没有需要翻译的章节', ''); return; }
+      payload = { mode: 'list', chapters: ri.list, force: ri.force };
+    }
+    close();
+    startTranslate(R.bookId, payload);
+  };
 }
 
 let searchSeq = 0;
@@ -895,7 +1103,7 @@ function renderReaderShell() {
       <div class="toc-head">
         <div class="toc-title">目录</div>
         <div class="toc-progress">已译 <b id="toc-done">0</b> / <span id="toc-total">0</span> 章</div>
-        <button class="btn small primary" id="toc-tr-all" data-act="tr-all">翻译未完成章节</button>
+        <button class="btn small primary" id="toc-tr-all" data-act="tr-pick" title="选择要翻译的章节：未完成章节 / 指定范围 / 全部">翻译章节…</button>
       </div>
       <div class="toc-list" id="toc-list"></div>
     </aside>
@@ -2474,9 +2682,10 @@ function homeOverviewHtml(st, stats, books) {
   const contHtml = cont.length ? `<div class="cont-grid">${cont.map((b) => {
     const pct = b.chapter_count ? Math.min(100, Math.round(((b.last_chapter + 1) / b.chapter_count) * 100)) : 0;
     const rdBook = (rd.books || []).find((x) => x.book_id === b.id);
-    const sub = b.lang === 'en' ? (rdBook && rdBook.seconds ? `已读 ${formatDuration(rdBook.seconds)}` : '英文原版 · 直接精读') : `已译 ${b.translated_count}/${b.chapter_count} 章`;
+    const readDoneHome = b.last_read_at ? Math.min(b.chapter_count || 0, (b.last_chapter || 0) + 1) : 0;
+    const sub = b.lang === 'en' ? (rdBook && rdBook.seconds ? `已读 ${formatDuration(rdBook.seconds)}` : `已读 ${readDoneHome}/${b.chapter_count} 章`) : `已读 ${readDoneHome}/${b.chapter_count} 章`;
     return `<div class="cont-card" data-cont-id="${b.id}" data-cont-ch="${b.last_chapter || 0}" role="button" tabindex="0">
-      <div class="book-cover" style="--h:${hashHue(b.id + b.title)}"><span class="bc-char">${esc((b.title || '书').trim().slice(0, 1))}</span></div>
+      ${bookCoverHtml(b)}
       <div class="cont-main">
         <div class="cont-title" title="${escAttr(b.title)}">${esc(b.title)}</div>
         <div class="cont-meta">第 ${(b.last_chapter || 0) + 1} / ${b.chapter_count} 章 · ${b.lang === 'en' ? '<span class="tag orig">英文原版</span>' : `<span class="tag">${esc(examName(b.exam))}</span>`}</div>
@@ -3612,13 +3821,20 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  // 点击书库的书籍卡片 → 继续阅读（点卡片上的按钮不触发）
+  const cardEl = t.closest('.book-card[data-id]');
+  if (cardEl && S.view === 'library' && !t.closest('button, a, input, select, textarea')) {
+    const b = ((S.state && S.state.books) || []).find((x) => x.id === cardEl.dataset.id);
+    if (b) { location.hash = `#/book/${b.id}/${b.last_chapter || 0}`; return; }
+  }
+
   // data-act 动作
   const actEl = t.closest('[data-act]');
   if (!actEl) return;
   const act = actEl.dataset.act;
 
   // --- 书库 ---
-  if (act === 'read' || act === 'manage' || act === 'delete' || act === 'append') {
+  if (act === 'read' || act === 'manage' || act === 'delete' || act === 'append' || act === 'info') {
     const card = actEl.closest('.book-card');
     if (!card) return;
     const id = card.dataset.id;
@@ -3626,6 +3842,7 @@ document.addEventListener('click', async (e) => {
     if (!b) return;
     if (act === 'read') { location.hash = `#/book/${id}/${b.last_chapter || 0}`; }
     else if (act === 'manage') { openManageModal(id); }
+    else if (act === 'info') { openBookInfoModal(id); }
     else if (act === 'append') { openAppendModal(id); }
     else if (act === 'delete') {
       if (!confirm(`确定删除《${b.title}》吗？\n已翻译的译文、生词本里的关联记录不会跟着删，但这本书的进度和译文会被永久删除，无法恢复。`)) return;
@@ -3735,6 +3952,10 @@ document.addEventListener('click', async (e) => {
     case 'tr-all':
       if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
       startTranslate(R.bookId, { mode: 'remaining' });
+      break;
+    case 'tr-pick':
+      if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
+      openTranslatePicker();
       break;
     case 'cleanup-chapter':
       if (isOrigBook()) break;
