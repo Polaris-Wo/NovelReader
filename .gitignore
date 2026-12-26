@@ -12,6 +12,8 @@ data/config.json
 data/vocab.json
 data/stats.json
 data/notes.json
+data/progress.json
+data/library_index.json
 
 # 安装包（约 138MB，GitHub 单文件 >100MB 不能直接进 Git，请放到 Releases）
 /NovelReader-Setup-*.exe

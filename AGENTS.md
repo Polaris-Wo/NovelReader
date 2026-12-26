@@ -37,6 +37,8 @@
 - **`books/<book_id>.json`**：`{"id":"b…","title","author","cover_ext","cover_updated_at","lang":"zh|en","source_type","exam","glossary","service_id","created_at","updated_at","last_chapter","last_scroll","last_read_at","chapters":[{"index","title","paragraphs":[中文或英文原文],"en":[English]|null,"en_title"}]}`。`lang=="en"`（Gutenberg 原版）时 `paragraphs` 即英文正文、不翻译；`chapters[].en` 与 `paragraphs` 等长、按段对齐（翻译失败的段为 `null`）
 - **`vocab.json`**：`[{word, display, phonetic, translation, tags[], tag_names[], context_en, context_zh, book_id, book_title, chapter, familiarity:"new|fuzzy|known", added_at, updated_at, review_count, wrong_count}]`
 - **`stats.json`**：`{"total_clicks", "lookups": {word: {word, display, count, first, last, saved, daily:{date:count}}}, "daily": {date: {clicks, added}}, "reading": {"total": sec, "daily": {date: sec}, "books": {book_id: sec}}}`
+- **`progress.json`**：`{book_id: {last_chapter, last_scroll, last_read_at}}`。阅读进度单独写这个轻量文件，避免翻章/滚动时重写整本 `books/<id>.json`；`get_book` 载入时覆盖书籍 JSON 里的同名字段，缺失时回退书籍 JSON
+- **`library_index.json`**：书库摘要索引 `{"version":1, "books": {book_id: {mtime_ns, size, summary}}}`。启动 `/api/state` 优先读索引，按书籍文件 `mtime_ns/size` 校验，不一致/缺失/损坏自动重算并回写；`save_book`、阅读进度、删书会同步更新（任务运行态 `job_running/online_job` 不落盘，读取时叠加）
 - **`notes.json`**：`{"items": [{id, book_id, book_title, chapter, chapter_title, para, quote_en, quote_zh, note, created_at, updated_at}], "books": {book_id: {book_id, book_title, content, updated_at}}}`（`note`/`content` 为 Markdown）
 
 ## 关键 API（server.py /api/*）
@@ -78,7 +80,7 @@ NR_EXE="dist/NovelReader-win32-x64/NovelReader.exe" node tests/electron_check.mj
 # 打包免安装目录（忽略列表保持与 README 一致）
 npm install                        # 国内可加 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
 npx @electron/packager . NovelReader --platform=win32 --arch=x64 --icon=assets/icon.ico --out=dist --overwrite --asar=false ^
-  --ignore="^/(dist|tmp|tests|tools|node_modules|__pycache__|docs|data/books|data/config\.json|data/vocab\.json|data/stats\.json|README\.md|LICENSE|AGENTS\.md|installer\.iss|NovelReader-Setup.*|package-lock\.json|\.gitignore|.*\.bat)"
+  --ignore="^/(dist|tmp|tests|tools|node_modules|__pycache__|docs|data/books|data/config\.json|data/vocab\.json|data/stats\.json|data/progress\.json|data/library_index\.json|README\.md|LICENSE|AGENTS\.md|installer\.iss|NovelReader-Setup.*|package-lock\.json|\.gitignore|.*\.bat)"
 
 # 编译安装程序（Inno Setup 6：winget install JRSoftware.InnoSetup；本机路径 C:\Users\Polar\AppData\Local\Programs\Inno Setup 6\ISCC.exe）
 "…\ISCC.exe" installer.iss        # → dist\installer\NovelReader-Setup-<版本>.exe（约 138MB，~90-140 秒）

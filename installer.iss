@@ -3,7 +3,7 @@
 ; 安装布局：<所选上级文件夹>\NovelReader\app（软件本体）+ <所选上级文件夹>\NovelReader\data（默认存储空间）
 
 #define MyAppName "小说精读器"
-#define MyAppVersion "1.2.7"
+#define MyAppVersion "1.2.8"
 #define MyAppExeName "NovelReader.exe"
 
 [Setup]
@@ -12,7 +12,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=NovelReader
-VersionInfoVersion=1.2.7.0
+VersionInfoVersion=1.2.8.0
 VersionInfoProductName=NovelReader
 VersionInfoDescription=小说精读器 安装程序
 DefaultDirName={code:GetDefaultAppDir}
@@ -65,7 +65,7 @@ var
   Shell: Variant;
 begin
   Result := '';
-  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1', 'InstallLocation', S) then
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E3B7A36-5C5B-4E63-9F53-4E3A6A1B9C2D}_is1', 'InstallLocation', S) then
   begin
     AppDir := RemoveBackslashUnlessRoot(Trim(S));
     if (CompareText(ExtractFileName(AppDir), 'app') = 0) and FileExists(AddBackslash(AppDir) + 'NovelReader.exe') then

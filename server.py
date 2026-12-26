@@ -26,7 +26,7 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.2.7"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.2.8"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 
@@ -39,6 +39,9 @@ CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 VOCAB_PATH = os.path.join(DATA_DIR, "vocab.json")
 STATS_PATH = os.path.join(DATA_DIR, "stats.json")
 NOTES_PATH = os.path.join(DATA_DIR, "notes.json")
+PROGRESS_PATH = os.path.join(DATA_DIR, "progress.json")
+LIBRARY_INDEX_PATH = os.path.join(DATA_DIR, "library_index.json")
+LIBRARY_INDEX_VERSION = 1
 DICT_PATH = os.path.join(DATA_DIR, "dictionary.sqlite")
 if not os.path.exists(DICT_PATH):
     DICT_PATH = os.path.join(ROOT, "data", "dictionary.sqlite")
@@ -62,7 +65,9 @@ PROVIDER_NAMES = {
 }
 
 LOCK = threading.RLock()
-BOOKS = {}        # book_id -> book dict (内存缓存)
+BOOKS = {}        # book_id -> book dict (内存缓存，只缓存实际打开/用到的书)
+PROGRESS = None   # book_id -> {last_chapter, last_scroll, last_read_at}（轻量进度文件）
+LIBRARY_INDEX = None  # 书库摘要索引（按书籍文件 mtime/size 校验）
 JOBS = {}         # book_id -> 最近一次任务状态
 ACTIVE_JOB = {"book_id": None}
 ONLINE_JOBS = {}  # book_id -> 公版书库章节下载进度
@@ -221,9 +226,101 @@ def _atomic_write_json(path: str, obj):
     os.replace(tmp, path)
 
 
+def _load_library_index() -> dict:
+    global LIBRARY_INDEX
+    if LIBRARY_INDEX is None:
+        data = None
+        try:
+            with open(LIBRARY_INDEX_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        if (not isinstance(data, dict) or data.get("version") != LIBRARY_INDEX_VERSION
+                or not isinstance(data.get("books"), dict)):
+            data = {"version": LIBRARY_INDEX_VERSION, "books": {}}
+        LIBRARY_INDEX = data
+    return LIBRARY_INDEX
+
+
+def _save_library_index():
+    if LIBRARY_INDEX is not None:
+        try:
+            _atomic_write_json(LIBRARY_INDEX_PATH, LIBRARY_INDEX)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+
+def _summary_for_index(book: dict) -> dict:
+    """摘要索引里只存静态摘要，任务运行态每次读取时再叠加。"""
+    s = book_summary(book)
+    s.pop("job_running", None)
+    s.pop("online_job", None)
+    return s
+
+
+def _summary_with_live(book_id: str, summary: dict) -> dict:
+    s = dict(summary)
+    job = JOBS.get(book_id)
+    ojob = ONLINE_JOBS.get(book_id)
+    s["job_running"] = bool(job and job.get("status") == "running")
+    s["online_job"] = ojob if (ojob and ojob.get("status") == "running") else None
+    return s
+
+
+def _update_index_entry(book: dict, write: bool = True):
+    """用内存中的书更新摘要索引（书籍文件已存在）。"""
+    try:
+        bid = book.get("id")
+        if not bid:
+            return
+        st = os.stat(_book_path(bid))
+        idx = _load_library_index()
+        idx["books"][bid] = {
+            "mtime_ns": st.st_mtime_ns,
+            "size": st.st_size,
+            "summary": _summary_for_index(book),
+        }
+        if write:
+            _save_library_index()
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+
+
 def save_book(book: dict):
-    book["updated_at"] = now()
-    _atomic_write_json(_book_path(book["id"]), book)
+    with LOCK:
+        book["updated_at"] = now()
+        _atomic_write_json(_book_path(book["id"]), book)
+        _update_index_entry(book)
+
+
+def _load_progress() -> dict:
+    global PROGRESS
+    if PROGRESS is None:
+        data = None
+        try:
+            with open(PROGRESS_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        PROGRESS = data if isinstance(data, dict) else {}
+    return PROGRESS
+
+
+def _save_progress():
+    if PROGRESS is not None:
+        try:
+            _atomic_write_json(PROGRESS_PATH, PROGRESS)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+
+def _apply_progress(book: dict) -> dict:
+    ent = _load_progress().get(book.get("id"))
+    if isinstance(ent, dict):
+        for k in ("last_chapter", "last_scroll", "last_read_at"):
+            if k in ent:
+                book[k] = ent[k]
+    return book
 
 
 def get_book(book_id: str) -> dict:
@@ -236,6 +333,7 @@ def get_book(book_id: str) -> dict:
         raise KeyError("书籍不存在")
     with open(path, encoding="utf-8") as f:
         book = json.load(f)
+    _apply_progress(book)
     BOOKS[book_id] = book
     return book
 
@@ -1128,11 +1226,39 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()
             with LOCK:
                 books = []
-                for bid in list_book_ids():
+                idx = _load_library_index()
+                idx_books = idx["books"]
+                ids = list_book_ids()
+                present = set(ids)
+                changed = False
+                for old_id in list(idx_books.keys()):
+                    if old_id not in present:
+                        idx_books.pop(old_id, None)
+                        changed = True
+                for bid in ids:
                     try:
-                        books.append(book_summary(get_book(bid)))
+                        st = os.stat(_book_path(bid))
+                        ent = idx_books.get(bid)
+                        if (isinstance(ent, dict) and ent.get("mtime_ns") == st.st_mtime_ns
+                                and ent.get("size") == st.st_size
+                                and isinstance(ent.get("summary"), dict)):
+                            summary = dict(ent["summary"])
+                        else:
+                            summary = _summary_for_index(get_book(bid))
+                            idx_books[bid] = {
+                                "mtime_ns": st.st_mtime_ns,
+                                "size": st.st_size,
+                                "summary": dict(summary),
+                            }
+                            changed = True
+                        books.append(_summary_with_live(bid, summary))
                     except Exception:
+                        if bid in idx_books:
+                            idx_books.pop(bid, None)
+                            changed = True
                         continue
+                if changed:
+                    _save_library_index()
                 books.sort(key=lambda b: b.get("last_read_at") or b.get("created_at") or 0, reverse=True)
                 job = None
                 if ACTIVE_JOB.get("book_id"):
@@ -1888,6 +2014,12 @@ class Handler(BaseHTTPRequestHandler):
                 except FileNotFoundError:
                     pass
                 remove_cover_files(bid)
+                prog = _load_progress()
+                if prog.pop(bid, None) is not None:
+                    _save_progress()
+                idx = _load_library_index()
+                if idx["books"].pop(bid, None) is not None:
+                    _save_library_index()
             return self.json_out({"ok": True})
 
         m = re.match(r"^/api/book/(b[0-9a-f]+)/translate$", path)
@@ -1948,14 +2080,30 @@ class Handler(BaseHTTPRequestHandler):
                 book = get_book(m.group(1))
                 n = len(book.get("chapters", []))
                 if "chapter" in body:
-                    book["last_chapter"] = max(0, min(n - 1, int(body["chapter"])))
+                    book["last_chapter"] = max(0, min(n - 1, int(body["chapter"]))) if n else 0
                 if "scroll" in body:
                     try:
                         book["last_scroll"] = round(max(0.0, min(1.0, float(body["scroll"]))), 4)
                     except (TypeError, ValueError):
                         pass
                 book["last_read_at"] = now()
-                save_book(book)
+                # 阅读进度单独写轻量 progress.json，不重写整本书 JSON
+                _load_progress()[book["id"]] = {
+                    "last_chapter": book.get("last_chapter", 0),
+                    "last_scroll": book.get("last_scroll", 0.0),
+                    "last_read_at": book["last_read_at"],
+                }
+                _save_progress()
+                idx = _load_library_index()
+                ent = idx["books"].get(book["id"])
+                if isinstance(ent, dict) and isinstance(ent.get("summary"), dict):
+                    sm = ent["summary"]
+                    sm["last_chapter"] = book.get("last_chapter", 0)
+                    sm["last_scroll"] = book.get("last_scroll", 0.0)
+                    sm["last_read_at"] = book["last_read_at"]
+                    _save_library_index()
+                else:
+                    _update_index_entry(book)
             return self.json_out({"ok": True})
 
         if path == "/api/dict":

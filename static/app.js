@@ -494,6 +494,14 @@ function openAppendModal(bookId) {
       }
       const res = await api(`/api/book/${bookId}/append`, payload);
       close();
+      // 追更会改变目录：清掉阅读器里缓存的整书数据（若正开着这本书则直接刷新）
+      if (R.bookId === bookId) {
+        if (S.view === 'reader') {
+          try { R.meta = await api(`/api/book/${bookId}`); renderToc(); } catch (e) { R.meta = null; }
+        } else {
+          R.meta = null;
+        }
+      }
       await refreshState();
       if (S.view === 'library') renderBooksGrid(); else if (S.view === 'home') renderHome();
       if (res.added > 0) {
@@ -1044,12 +1052,17 @@ async function showReader(bookId, idx) {
   hideChip();
   ttsStop();
   $('#modal-root').innerHTML = '';
-  if (R.bookId !== bookId || !R.meta) {
+  // 从书库 / 首页重新进入这本书时总是重新拉取目录，避免追更后仍用会话里缓存的旧章节列表
+  if (!wasSameBook || R.bookId !== bookId || !R.meta) {
     try {
-      R.meta = await api(`/api/book/${bookId}`);
+      const meta = await api(`/api/book/${bookId}`);
+      const switching = R.bookId !== bookId || !R.meta;
+      R.meta = meta;
       R.bookId = bookId;
-      R.chapter = null;
-      R.idx = -1;
+      if (switching) {
+        R.chapter = null;
+        R.idx = -1;
+      }
     } catch (e) {
       toast(e.message, 'error');
       location.hash = '#/';

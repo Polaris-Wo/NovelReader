@@ -307,6 +307,23 @@ async function main() {
     await waitFor(`!document.querySelector('#a-text') && document.querySelector('.book-card .book-meta').innerText.includes('${expectChapters} 章')`, 8000, 'appended');
     check(`追更：粘贴新章节 → 跳过已有章节，只追加新章（${bookBeforeAppend.book.chapter_count} → ${expectChapters} 章）`, await ev(`document.querySelector('.book-card .book-meta').innerText.includes('${expectChapters} 章') && !!document.querySelector('.book-card [data-act="append"]')`));
 
+    // 3.6) 回归：先打开过这本书（阅读器缓存了目录），回书库追更后再点开，应立即看到新章节
+    await ev(`document.querySelector('.book-card .book-title').click()`);
+    await waitFor(`!!document.querySelector('.toc-item')`, 8000, 'reader opened before append');
+    await ev(`location.hash = '#/library'`);
+    await waitFor(`!!document.querySelector('.book-card')`, 8000, 'library again');
+    await ev(`document.querySelector('.book-card [data-act="append"]').click()`);
+    await waitFor(`!!document.querySelector('#a-text')`, 5000, 'append modal 2');
+    const cacheTestTitle = '第七章 缓存刷新测试';
+    await setVal('#a-text', `${cacheTestTitle}\n这是打开过阅读器后再追更的新章节。\n`);
+    await ev(`document.querySelector('#a-submit').click()`);
+    await waitFor(`!document.querySelector('#a-text') && document.querySelector('.book-card .book-meta').innerText.includes('${expectChapters + 1} 章')`, 8000, 'appended 2');
+    await ev(`document.querySelector('.book-card .book-title').click()`);
+    await waitFor(`!!document.querySelector('.toc-item')`, 8000, 'reader after append');
+    check('追更后重新点开书籍，目录立即包含新章节（不需要关闭重开程序）', await ev(`([...document.querySelectorAll('.toc-item')].some((el) => el.textContent.includes('${cacheTestTitle}')) && document.querySelectorAll('.toc-item').length === ${expectChapters + 1})`), await ev(`[...document.querySelectorAll('.toc-item')].length + ' items'`));
+    await ev(`location.hash = '#/library'`);
+    await waitFor(`!!document.querySelector('.book-card')`, 8000, 'library for manage');
+
     // 7) 翻译设置弹窗（术语表）
     await ev(`document.querySelector('.book-card [data-act="manage"]').click()`);
     await waitFor(`!!document.querySelector('#m-glossary')`, 5000, 'manage modal');

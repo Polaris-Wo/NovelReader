@@ -627,9 +627,26 @@ def run():
         check(r["ok"] and len(call("/api/notes")["book_notes"]) == 0, "book note delete")
 
         print("== 进度 / 设置 / 持久化 ==")
+        book_path_bid = os.path.join(tmp, "books", bid + ".json")
+        stat_before_progress = os.stat(book_path_bid)
         call(f"/api/book/{bid}/progress", {"chapter": 1, "scroll": 0.42})
         bk = call(f"/api/book/{bid}")
+        bid_chapter_count = len(bk["chapters"])
         check(bk["book"]["last_chapter"] == 1 and abs(bk["book"]["last_scroll"] - 0.42) < 1e-3, "progress saved")
+        stat_after_progress = os.stat(book_path_bid)
+        check(stat_after_progress.st_mtime_ns == stat_before_progress.st_mtime_ns
+              and stat_after_progress.st_size == stat_before_progress.st_size,
+              "progress does not rewrite the whole book json")
+        check(os.path.exists(os.path.join(tmp, "progress.json")), "progress sidecar written")
+        index_path = os.path.join(tmp, "library_index.json")
+        check(os.path.exists(index_path), "library summary index written")
+        with open(index_path, encoding="utf-8") as f:
+            idx_disk = json.load(f)
+        ent_bid = idx_disk.get("books", {}).get(bid) or {}
+        check(ent_bid.get("summary", {}).get("chapter_count") == bid_chapter_count
+              and ent_bid.get("summary", {}).get("last_chapter") == 1
+              and isinstance(ent_bid.get("mtime_ns"), int) and ent_bid.get("size") == stat_after_progress.st_size,
+              "summary index keeps book summary and progress in sync")
         call(f"/api/book/{bid}/update", {"title": "改名了", "exam": "cet6", "glossary": "林峰=Lin Feng"})
         bk = call(f"/api/book/{bid}")
         check(bk["book"]["title"] == "改名了" and bk["book"]["exam"] == "cet6" and bk["book"]["glossary"] == "林峰=Lin Feng", "book update")
@@ -725,6 +742,9 @@ def run():
         r = call(f"/api/book/{eid}/delete", {})
         check(r["ok"], "delete epub book")
         check(not os.path.exists(cover_file), "cover file removed with book")
+        with open(index_path, encoding="utf-8") as f:
+            idx_del = json.load(f)
+        check(eid not in idx_del.get("books", {}), "deleted book removed from summary index")
         st = call("/api/state")
         ids = [b["id"] for b in st["books"]]
         check(eid not in ids and bid in ids and mid in ids, "books after delete")
@@ -738,12 +758,28 @@ def run():
         print("== 重启后持久化 ==")
         proc.terminate()
         proc.wait(timeout=10)
+        # 故意改旧索引里的摘要和文件指纹，验证启动时能按 mtime/size 校验并自动重建
+        with open(index_path, encoding="utf-8") as f:
+            idx_tamper = json.load(f)
+        idx_tamper["books"][bid]["mtime_ns"] = 0
+        idx_tamper["books"][bid]["summary"]["chapter_count"] = 999
+        with open(index_path, "w", encoding="utf-8") as f:
+            json.dump(idx_tamper, f, ensure_ascii=False)
         proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--port", str(srv_port), "--no-browser"],
                                 cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         st = wait_server()
         ids = [b["id"] for b in st["books"]]
         check(bid in ids and mid in ids, "books persisted after restart")
+        b_bid = next(b for b in st["books"] if b["id"] == bid)
+        check(b_bid["chapter_count"] == bid_chapter_count, f"stale summary index rebuilt after restart: {b_bid['chapter_count']} vs {bid_chapter_count}")
+        with open(index_path, encoding="utf-8") as f:
+            idx_fixed = json.load(f)
+        check(idx_fixed["books"][bid]["mtime_ns"] > 0 and idx_fixed["books"][bid]["summary"]["chapter_count"] == bid_chapter_count,
+              "summary index repaired on disk")
         check(st["config"]["active"]["has_key"] is True and st["config"]["exam"] == "cet4" and len(st["config"]["services"]) == 1, "config persisted")
+        bk_after = call(f"/api/book/{bid}")
+        check(bk_after["book"]["last_chapter"] == 1 and abs(bk_after["book"]["last_scroll"] - 0.42) < 1e-3,
+              "progress persisted after restart (sidecar)")
         ch1 = call(f"/api/book/{bid}/chapter/1")
         check(ch1["status"] == "done" and ch1["en"][0].startswith("EN["), "translation persisted")
     finally:
