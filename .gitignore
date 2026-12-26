@@ -8,12 +8,15 @@ __pycache__/
 
 # 运行数据（API 密钥、书库、生词本、学习统计 —— 千万不要提交到仓库）
 data/books/
+data/chapters/
+data/covers/
 data/config.json
 data/vocab.json
 data/stats.json
 data/notes.json
 data/progress.json
 data/library_index.json
+data/search_index.sqlite*
 
 # 安装包（约 138MB，GitHub 单文件 >100MB 不能直接进 Git，请放到 Releases）
 /NovelReader-Setup-*.exe

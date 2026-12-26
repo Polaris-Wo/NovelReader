@@ -12,12 +12,12 @@
 | 文件 | 职责 |
 |---|---|
 | `main.js` | Electron 主进程：找 Python、起 `server.py`（随机空闲端口，日志 `%APPDATA%\NovelReader\server.log`）、无边框窗口 + 系统标题栏叠加、单实例、数据目录解析、`storage:*` IPC（选目录/迁移/切换后重启服务）、`toggle-fullscreen`、`set-theme`、外链用系统浏览器打开 |
-| `preload.js` | `contextBridge` 暴露 `window.novelDesktop = { isDesktop, setTheme, version, toggleFullscreen, storage:{choose,switchTo,openFolder} }` |
+| `preload.js` | `contextBridge` 暴露 `window.novelDesktop = { isDesktop, setTheme, version, toggleFullscreen, prefs:{load,save}, storage:{choose,switchTo,openFolder} }` |
 | `server.py` | HTTP 服务（`127.0.0.1`）：静态文件 + 所有 `/api/*`。常量 `APP_VERSION`、`RELEASES_API`、`EXAMS`（在 dict_service）。核心函数：`load_config/save_config/public_config`（多模型服务）、`safe` 数据读写 `_atomic_write_json`、`get_book/save_book/book_summary/chapter_view/create_book/book_lang/chapter_status`、翻译任务 `start_job/run_job/translate_items`、`ONLINE_JOBS` + `_download_wikisource`、`load_vocab`、`load_stats/save_stats/today_str`、`fetch_url_html`、`_make_snippet` |
 | `ai.py` | OpenAI 兼容接口：`chat()`（错误友好化）、`normalize_url()`、`translation_messages()` + `parse_translation_response()`（JSON 解析容错）、`explain_messages()`、`list_models()` + `models_url()`（同步模型） |
 | `importer.py` | `parse_txt/parse_md/parse_epub/parse_upload`、`split_text_into_chapters`（0 个章节标题→按长度切；≥1 个→按「第X章」标题分章）、`extract_article()`（网页正文）、`decode_bytes` |
 | `online.py` | 公版书库：`search_wikisource/fetch_wikisource/wikisource_subpages/fetch_wikisource_chapter`、`search_gutenberg/gutenberg_detail/fetch_gutenberg/parse_gutenberg_text`。地址可用环境变量覆盖（测试用）：`NOVELREADER_WIKISOURCE_API`、`NOVELREADER_GUTENBERG_BASE`、`NOVELREADER_RELEASES_API` |
-| `dict_service.py` | `Dictionary.lookup(word, exam)`（ECDICT sqlite：音标/中英释义/tag/frq/bnc/exchange 词形还原/collins/oxford；词组 key 含空格，返回 `phrase:true`、`level:"phrase"`）；`EXAMS` 考纲定义（tags / lower / target / hint）；`make_gloss()` |
+| `dict_service.py` | `Dictionary.lookup(word, exam)`（ECDICT sqlite：音标/中英释义/tag/frq/bnc/exchange 词形还原/collins/oxford；词组 key 含空格，返回 `phrase:true`、`level:"phrase"`；内置 20000 条 LRU 查询缓存，可用 `NOVELREADER_DICT_CACHE` 调整）；`EXAMS` 考纲定义（tags / lower / target / hint）；`make_gloss()` |
 | `static/index.html` | 外壳：`.titlebar`、左侧 `.rail`（首页 `#/`、书库 `#/library`、读书笔记 `#/notes`、生词本 `#/vocab`，设置 `#/settings` 在底部）、`#app`、`#word-pop`、`#sel-chip`、`#modal-root`、`#toast-root` |
 | `static/app.js` | 全部前端逻辑（单文件）：状态 `S`（全局/偏好）/`R`（阅读器）/`V`（生词本）；路由 `route()`（hash）；视图 `showHome/showLibrary/showNotes/showReader/showVocab/showSettings`；阅读器 `renderReaderShell/renderReader/renderToc/renderChapterArea/renderEnTokens/showWordPopup`；选词浮动条 `#sel-chip`（记笔记 / 查词组 / AI 解析）；读书笔记 `showNotes/renderNotes/mdToHtml/openNoteEditor/openBookNoteEditor`；超纲词清理按钮 / 任务卡片；TTS `ttsSpeakList/ttsChapter/ttsStop`；全屏 `toggleFullscreen()`（body.fs）；`checkUpdate()`；全局点击分发（`[data-act]`、`[data-fam]`、`.w`、`.search-item`、`.add-option`…）。**所有拼进 innerHTML 的动态文本必须过 `esc()`** |
 | `static/style.css` | 全部样式（CSS 变量主题、响应式）；历史更新以 `/* v1.x 新增 */` 区块追加在末尾 |
@@ -31,19 +31,23 @@
 - 应用只作为桌面客户端使用：`server.py` 不再自动打开浏览器，也不提供网页版入口。
 
 - **数据目录解析（main.js `loadDataDir()`）**：`NOVELREADER_DATA` 环境变量 > `%APPDATA%\NovelReader\storage.json`（设置里改过位置才有，`{"data_dir": "..."}`）> 安装版布局（exe 在 `<A>\app\` 下时用同级 `<A>\data`）> `%APPDATA%\NovelReader\data`
-- `%APPDATA%\NovelReader\` 另有：`window.json`（窗口位置）、`server.log`、Electron 自身的 Cache
+- `%APPDATA%\NovelReader\` 另有：`window.json`（窗口位置）、`prefs.json`（阅读偏好/主题，由 Electron 主进程 `prefs-load/prefs-save` IPC 读写；不要依赖 localStorage，窗口每次随机端口会导致 origin 变化）、`server.log`、Electron 自身的 Cache
 - 超纲词清理：`server.find_beyond_words()` / `find_beyond_tokens()` 按与前端 `renderEnTokens` 相同的专有名词规则扫描，跳过术语表里的词；`clean_chapter()` 把「中文原文 + 当前英文 + 超纲词列表」交给 `ai.rewrite_messages()`，只接受让超纲词数量减少的改写；`mode:"cleanup"` 任务手动清理，`beyond_policy=disallow` 时翻译 `run_job` 末尾自动清理刚翻译的章节。
 - **`config.json`（数据目录内）**：`{"exam": "cet4", "active_service": "s…", "services": [{"id","name","provider","base_url","api_key","model","models":[…],"temperature","timeout","created_at","updated_at"}]}`。旧格式 `{"api": {...}}` 在 `_normalize_config()` 里迁移成 id 固定为 `s_migrated` 的服务；`/api/config` 仍兼容旧 `api` 写法（配置里另有 `beyond_policy: allow|disallow`：`disallow` 时翻译后自动清理超纲词；书籍 JSON 可写 `beyond_policy` 覆盖全局，空/缺省=跟随全局）
-- **`books/<book_id>.json`**：`{"id":"b…","title","author","cover_ext","cover_updated_at","lang":"zh|en","source_type","exam","glossary","service_id","created_at","updated_at","last_chapter","last_scroll","last_read_at","chapters":[{"index","title","paragraphs":[中文或英文原文],"en":[English]|null,"en_title"}]}`。`lang=="en"`（Gutenberg 原版）时 `paragraphs` 即英文正文、不翻译；`chapters[].en` 与 `paragraphs` 等长、按段对齐（翻译失败的段为 `null`）
+- **`books/<book_id>.json`（存储 v2：元数据）**：`{"id","title","author","cover_ext",...,"storage":2,"chapters":[header...]}`；每章 header 在内存里是 `{"index","title","en_title","status":"none|partial|done","para_count","total_chars","first_key"}`（`first_key` 是首段归一化内容的短哈希，供追更去重用），落盘时压缩成数组 `[title,en_title,status,para_count,total_chars,first_key]`，`get_book` 时展开。旧版整书 JSON（章节直接含 `paragraphs`/`en`）在 `get_book` 时自动迁移：正文写入 `chapters/<book_id>/chunk-00000.json` 等块文件（每块 `CHAPTER_CHUNK_SIZE=32` 章，每块是章节 body 数组：`{index,title,paragraphs,en,en_title}`），元数据原子写回并更新摘要索引
+- **`chapters/<book_id>/chunk-*.json`**：分块章节正文；`get_chapter/save_chapter/save_chapters` 是唯一入口（内存有 32 块 LRU 缓存 `CHUNK_CACHE`；写一章只重写所属块及变化后的 header，不改整本书；删除书时整个 `chapters/<book_id>/` 一并删除）
+- **`books/<book_id>.json` 旧格式兼容**：`lang=="en"`（Gutenberg 原版）时 `paragraphs` 即英文正文、不翻译；章节 `en` 与 `paragraphs` 等长、按段对齐（翻译失败的段为 `null`）
 - **`vocab.json`**：`[{word, display, phonetic, translation, tags[], tag_names[], context_en, context_zh, book_id, book_title, chapter, familiarity:"new|fuzzy|known", added_at, updated_at, review_count, wrong_count}]`
 - **`stats.json`**：`{"total_clicks", "lookups": {word: {word, display, count, first, last, saved, daily:{date:count}}}, "daily": {date: {clicks, added}}, "reading": {"total": sec, "daily": {date: sec}, "books": {book_id: sec}}}`
 - **`progress.json`**：`{book_id: {last_chapter, last_scroll, last_read_at}}`。阅读进度单独写这个轻量文件，避免翻章/滚动时重写整本 `books/<id>.json`；`get_book` 载入时覆盖书籍 JSON 里的同名字段，缺失时回退书籍 JSON
+- 后端 `BOOKS` 是 `OrderedDict` 实现的 LRU 缓存（默认最多 4 本，可用 `NOVELREADER_BOOK_CACHE` 覆盖；正在翻译/下载的书不淘汰）；词典词条数 `DICT_COUNT` 启动时统计一次并缓存
+- **`search_index.sqlite`**：全文搜索索引（SQLite `paras` + `chunk_state` 表；按块文件 mtime/size 增量同步，删掉后可自动重建；搜索接口只读索引做 LIKE 查询，失败时回退逐章扫描）。属可重建缓存，切换数据目录时跳过
 - **`library_index.json`**：书库摘要索引 `{"version":1, "books": {book_id: {mtime_ns, size, summary}}}`。启动 `/api/state` 优先读索引，按书籍文件 `mtime_ns/size` 校验，不一致/缺失/损坏自动重算并回写；`save_book`、阅读进度、删书会同步更新（任务运行态 `job_running/online_job` 不落盘，读取时叠加）
 - **`notes.json`**：`{"items": [{id, book_id, book_title, chapter, chapter_title, para, quote_en, quote_zh, note, created_at, updated_at}], "books": {book_id: {book_id, book_title, content, updated_at}}}`（`note`/`content` 为 Markdown）
 
 ## 关键 API（server.py /api/*）
 
-- 状态/配置：`GET /api/state`（config 公开版、books 摘要、vocab_count、active_job、dict_count、data_dir、app_version）、`POST /api/config`（exam、旧式 api）、`POST /api/services/save|delete|active`、`POST /api/test_api {service_id?, base_url, model, api_key?}`、`POST /api/services/sync_models {service_id?, base_url, api_key?}`
+- 状态/配置：`GET /api/state`（config 公开版、books 摘要、vocab_count、active_job、dict_count、data_dir、app_version）、`GET /api/job_status`（翻译轮询专用，仅返回 `active_job`）、`POST /api/config`（exam、旧式 api）、`POST /api/services/save|delete|active`、`POST /api/test_api {service_id?, base_url, model, api_key?}`、`POST /api/services/sync_models {service_id?, base_url, api_key?}`
 - 导入：`POST /api/import {files:[{name,path,data_b64}]}`（txt/md/epub，多 md 合并）、`POST /api/import_text {title,text}`、`POST /api/import_url {url,title?}`、`POST /api/book/<id>/append {text?|files?}`（追更：按标题/正文首段去重后追加，返回 added/skipped/added_titles）
 - 书：`GET /api/book/<id>`、`POST /api/book/<id>/update {title,author,exam,glossary,service_id,beyond_policy}`、`POST /api/book/<id>/cover {data_b64,mime}|{clear:true}`、`GET /api/book/<id>/cover`（封面存在 `<data>/covers/<book_id>.<ext>`，png/jpg/webp/gif，≤8MB；删书一并删封面）、`POST /api/book/<id>/delete`、`GET /api/book/<id>/chapter/<n>`、`POST /api/book/<id>/translate {mode:"list|from|remaining|all|cleanup", chapters, start, count, force, service_id?}`（`mode:"cleanup"` 只清理超纲词；全局同时只允许一个任务 `ACTIVE_JOB`）、`POST /api/book/<id>/cancel`、`GET /api/book/<id>/job`、`POST /api/book/<id>/progress {chapter, scroll}`
 - 词典/讲解：`POST /api/dict {words[], exam}`、`POST /api/explain {kind:"word|sentence", word?, sentence, exam, service_id?}`（内存缓存 `EXPLAIN_CACHE`）
@@ -56,7 +60,7 @@
 
 - 路由：`#/`（首页总览）、`#/home/overview`、`#/home/stats`、`#/library`、`#/book/<id>/<idx>`、`#/vocab`、`#/settings/ai|exam|storage|about`；旧 `#/vocab/stats` 兼容到首页统计
 - `S.view`：`home | library | reader | vocab | settings`；`updateNav()` 里 reader 归到「书库」高亮
-- 读者偏好 `S.prefs`（localStorage `nr_prefs`）：`theme("light|dark|system"), fontSize, lineHeight, fontFamily("serif|sans"), pageWidth("narrow|normal|wide"), mode("en|bi|zh"), showGloss, markBeyond, tocOpen`（设置→阅读偏好可改阅读默认偏好，设置→外观只放主题；阅读器 Aa 快捷调字号/行距/字体/版心/模式/超纲词标注与注释）；`applyReaderVars()` 写 CSS 变量 `--reader-font/--reader-lh/--reader-font-family/--chapter-max`
+- 读者偏好 `S.prefs`（桌面版存 `%APPDATA%\NovelReader\prefs.json`，浏览器/测试环境回退 localStorage `nr_prefs`）：`theme("light|dark|system"), fontSize, lineHeight, fontFamily("serif|sans"), pageWidth("narrow|normal|wide"), mode("en|bi|zh"), showGloss, markBeyond, tocOpen`（设置→阅读偏好可改阅读默认偏好，设置→外观只放主题；阅读器 Aa 快捷调字号/行距/字体/版心/模式/超纲词标注与注释）；`applyReaderVars()` 写 CSS 变量 `--reader-font/--reader-lh/--reader-font-family/--chapter-max`
 - 弹窗：`#word-pop`（单词/句子）、`#reader-pop`（Aa 外观）、`#modal-root`（通用 modal，样式 `.modal-mask>.modal`）；点外面关闭用 `composedPath()` 判断（弹窗内容重绘后 target 会脱离 DOM）
 - 图标：`ICONS` 对象 + `ic(name, size?)` 返回 `<svg>` 字符串
 - 动态渲染模板里写正则/反斜杠注意：模板字符串内 `\d` 会变成 `d`，写 `\\d`
@@ -80,7 +84,7 @@ NR_EXE="dist/NovelReader-win32-x64/NovelReader.exe" node tests/electron_check.mj
 # 打包免安装目录（忽略列表保持与 README 一致）
 npm install                        # 国内可加 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
 npx @electron/packager . NovelReader --platform=win32 --arch=x64 --icon=assets/icon.ico --out=dist --overwrite --asar=false ^
-  --ignore="^/(dist|tmp|tests|tools|node_modules|__pycache__|docs|data/books|data/config\.json|data/vocab\.json|data/stats\.json|data/progress\.json|data/library_index\.json|README\.md|LICENSE|AGENTS\.md|installer\.iss|NovelReader-Setup.*|package-lock\.json|\.gitignore|.*\.bat)"
+  --ignore="^/(dist|tmp|tests|tools|node_modules|__pycache__|docs|data/books|data/config\.json|data/vocab\.json|data/stats\.json|data/progress\.json|data/library_index\.json|data/search_index\.sqlite|data/chapters|data/covers|README\.md|LICENSE|AGENTS\.md|installer\.iss|NovelReader-Setup.*|package-lock\.json|\.gitignore|.*\.bat)"
 
 # 编译安装程序（Inno Setup 6：winget install JRSoftware.InnoSetup；本机路径 C:\Users\Polar\AppData\Local\Programs\Inno Setup 6\ISCC.exe）
 "…\ISCC.exe" installer.iss        # → dist\installer\NovelReader-Setup-<版本>.exe（约 138MB，~90-140 秒）

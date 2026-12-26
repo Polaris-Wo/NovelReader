@@ -22,7 +22,7 @@
 - 逐章 / 本章及后 4 章 / 全书翻译，可取消；失败段落自动重试、拆小再试、下次续翻；译文按段落缓存，不重复扣费
 
 **阅读**
-- 三种模式：英文精读 / 双语对照 / 中文原文
+- 三种模式：英文精读 / 双语对照（新用户默认）/ 中文原文；阅读偏好写入 `prefs.json`，重启后保留
 - **阅读外观（Aa）**：字号滑块（15–28px）、行距滑块、衬线 / 无衬线字体、版心宽度 窄 / 标准 / 宽，设置自动保存
 - **朗读**：工具栏 ▶ 从当前视点开始逐段朗读本页/本章英文（当前段高亮、自动翻到下一段）；每段悬停还有 🔊 单独朗读该段
 - 章节**阅读进度条**（顶部细条随滚动更新）、工具栏显示「第 N / M 章」、**全屏阅读**（F11 或工具栏按钮，全屏时隐藏顶部标题栏与左侧导航栏；离开阅读器自动退出全屏）
@@ -43,7 +43,7 @@
 - 首页公版书库搜索：**维基文库**（中文古典，多回作品后台逐章下载）、**Project Gutenberg**（英文原版）
 
 **其他**
-- 生词本：陌生 / 模糊 / 掌握 + 原句挖空复习
+- 生词本：陌生 / 模糊 / 掌握 + 原句挖空复习，支持按单词 / 释义 / 例句搜索
 - 设置四个子页：模型服务 / 考纲 / 存储（可更改数据目录）/ 关于
 - 日间 / 夜间主题、阅读进度与窗口状态自动保存、快捷键 `←` `→` 切章、`F11` 全屏、`Esc` 关闭弹窗/退出全屏
 
@@ -63,7 +63,7 @@
 
 推荐使用标准安装程序（带向导、桌面快捷方式、卸载项）：
 
-1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.2.8.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
+1. 到本仓库的 **Releases** 下载 `NovelReader-Setup-1.3.0.exe` 并双击（安装包约 138 MB，不放进 Git 仓库）
 2. 向导里选「上级文件夹」（默认 `D:\Software\Tools`，可点浏览修改）——安装程序会在里面创建 `NovelReader` 文件夹：
 
 ```
@@ -76,7 +76,7 @@ D:\Software\Tools\
 - 自动创建桌面快捷方式「小说精读器」；在 Windows「设置 → 应用」里可以卸载（卸载只删 `app`，**保留 `data`**）
 - 安装时会把 `%APPDATA%\NovelReader\data` 里已有的书库、生词本、统计、设置复制到新的 `data`（旧位置保留作备份）
 - **更新 / 重装**：再运行一次安装程序即可——会自动识别上次的安装位置并默认沿用，只替换 `app`，`data` 里的书和生词不动；程序正在运行时会提示先关闭
-- 静默安装（脚本用）：`NovelReader-Setup-1.2.8.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
+- 静默安装（脚本用）：`NovelReader-Setup-1.3.0.exe /VERYSILENT /MERGETASKS=!desktopicon /PARENT="D:\Software\Tools"`
 
 **免安装方式**：克隆本仓库后运行根目录的 `启动.bat`（优先启动 `dist\NovelReader-win32-x64\NovelReader.exe`，否则用开发版 Electron）。这种方式数据在 `%APPDATA%\NovelReader\data`。
 
@@ -107,7 +107,7 @@ D:\Software\Tools\
 
 ### 阅读界面
 
-- 目录显示每章 未译 / 部分 / 已译 / 下载中；「翻译章节…」可选择翻译未完成章节、指定章节范围（只翻某一章 / 从第 A 章到第 B 章，可跳过已译完的）或重译全部章节；超纲词注释、字号可在工具栏调整
+- 目录显示每章 未译 / 部分 / 已译 / 下载中，支持按章节标题筛选（长篇小说快速找章）；「翻译章节…」可选择翻译未完成章节、指定章节范围（只翻某一章 / 从第 A 章到第 B 章，可跳过已译完的）或重译全部章节；超纲词注释、字号可在工具栏调整
 - 英文模式下段落左侧悬停出现「译」按钮显示该段中文原文
 - 点弹窗里的「陌生 / 模糊 / 掌握」→ 单词进生词本，正文里留下黄 / 橙 / 绿高亮
 - 拖选文字后的浮动条可「记笔记」：摘录原文（中英文都支持）并写想法，支持 Markdown 预览
@@ -145,7 +145,7 @@ D:\Software\Tools\
 
 | 位置 | 内容 |
 |---|---|
-| `<安装位置>\NovelReader\data\`（安装版）或 `%APPDATA%\NovelReader\data\`（免安装版） | `books\*.json`（原文 + 译文 + 阅读进度）、`vocab.json`（生词本）、`notes.json`（读书笔记与每本书评）、`stats.json`（点词与阅读时长统计）、`config.json`（模型服务、考纲/超纲词设置与 API 密钥，明文存本机，请勿分享） |
+| `<安装位置>\NovelReader\data\`（安装版）或 `%APPDATA%\NovelReader\data\`（免安装版） | `books\*.json`（书籍元数据与目录）、`chapters\<id>\chunk-*.json`（分块章节正文 + 译文，旧版整书 JSON 打开时自动迁移）、`progress.json`（阅读进度）、`library_index.json`（书库摘要索引，自动维护）、`search_index.sqlite`（全文搜索索引缓存，可自动重建）、`vocab.json`（生词本）、`notes.json`（读书笔记与每本书评）、`stats.json`（点词与阅读时长统计）、`config.json`（模型服务、考纲/超纲词设置与 API 密钥，明文存本机，请勿分享） |
 | `%APPDATA%\NovelReader\` | `window.json`（窗口位置）、`server.log`（后台服务日志）、`storage.json`（改过存储位置才有） |
 
 ## 项目结构
@@ -181,7 +181,7 @@ python tools/build_dict.py <ecdict.csv> data/dictionary.sqlite
 
 # 1) 打包成免安装目录 dist\NovelReader-win32-x64
 npx @electron/packager . NovelReader --platform=win32 --arch=x64 --icon=assets/icon.ico --out=dist --overwrite --asar=false ^
-  --ignore="^/(dist|tmp|tests|tools|node_modules|__pycache__|docs|data/books|data/config\.json|data/vocab\.json|data/stats\.json|data/progress\.json|data/library_index\.json|README\.md|LICENSE|AGENTS\.md|installer\.iss|NovelReader-Setup.*|package-lock\.json|\.gitignore|.*\.bat)"
+  --ignore="^/(dist|tmp|tests|tools|node_modules|__pycache__|docs|data/books|data/config\.json|data/vocab\.json|data/stats\.json|data/progress\.json|data/library_index\.json|data/search_index\.sqlite|data/chapters|data/covers|README\.md|LICENSE|AGENTS\.md|installer\.iss|NovelReader-Setup.*|package-lock\.json|\.gitignore|.*\.bat)"
 
 # 2) 编译安装程序（需要 Inno Setup 6：winget install JRSoftware.InnoSetup）→ dist\installer\NovelReader-Setup-<版本>.exe
 "C:\Users\<你>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer.iss
@@ -195,13 +195,13 @@ npx @electron/packager . NovelReader --platform=win32 --arch=x64 --icon=assets/i
 
 ```bash
 python tests/test_core.py        # 65 项：导入解析、网页正文提取、Gutenberg 文本解析、提示词解析、词典难度与英文释义、词组、超纲词扫描
-python tests/test_e2e.py         # 172 项：假 AI 接口 + 假维基文库/Gutenberg/GitHub + 真服务全流程（含追更追加/去重、摘要索引/进度文件、检查更新、超纲词清理、读书笔记）
+python tests/test_e2e.py         # 185 项：假 AI 接口 + 假维基文库/Gutenberg/GitHub + 真服务全流程（含追更追加/去重、摘要索引/进度文件、分块存储与旧格式迁移、检查更新、超纲词清理、读书笔记）
                                  #   （模型服务/同步模型/按书选择/翻译/失败重试/书库搜索/网页链接导入/公版书库下载/
                                  #    英文原版/阅读时长/词频排行/词典/统计/粘贴导入/存储/重启持久化）
-node tests/ui_check.mjs          # 122 项：无头 Edge 实际操作界面（首页总览与统计/公版书库搜索加入/英文原版精读/追更追加/检查更新/
+node tests/ui_check.mjs          # 124 项：无头 Edge 实际操作界面（首页总览与统计/公版书库搜索加入/英文原版精读/追更追加/目录筛选/生词本搜索/检查更新/
                                  #   阅读器导航/全屏样式/模型服务/考纲与超纲词设置/外观主题/存储/翻译/点词/词组查询/弹窗内点词/本句释义标记/英英释义/
                                  #   阅读外观/朗读/进度条/复习/读书笔记与 Markdown/超纲词清理/添加书籍菜单/书库搜索跳段/网页链接导入/书籍设置与封面/翻译章节选择）
-node tests/electron_check.mjs    # 20 项：真实桌面窗口（外壳、桥接、标题栏、主题、设置子页、存储位置切换、导入、阅读器）
+node tests/electron_check.mjs    # 22 项：真实桌面窗口（外壳、桥接、标题栏、主题、默认双语对照、阅读偏好持久化、设置子页、存储位置切换、导入、阅读器）
 NR_EXE="dist/NovelReader-win32-x64/NovelReader.exe" node tests/electron_check.mjs   # 测打包后的 exe
 ```
 

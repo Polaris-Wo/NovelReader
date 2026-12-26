@@ -20,8 +20,8 @@ const USER_DIR = app.getPath('userData');
 const STORAGE_CFG = path.join(USER_DIR, 'storage.json');
 const LOG_PATH = path.join(USER_DIR, 'server.log');
 const STATE_PATH = path.join(USER_DIR, 'window.json');
+const PREFS_PATH = path.join(USER_DIR, 'prefs.json');
 const SERVER_LOG_LIMIT = 200 * 1024;
-const MIGRATE_ITEMS = ['config.json', 'vocab.json', 'stats.json', 'books'];
 
 function loadDataDir() {
   if (process.env.NOVELREADER_DATA) return process.env.NOVELREADER_DATA;
@@ -231,6 +231,26 @@ ipcMain.on('set-theme', (e, theme) => {
   try { win.setTitleBarOverlay(overlayColors(theme)); } catch (err) { /* ignore */ }
 });
 
+// ---------------- 阅读偏好（保存到 userData/prefs.json，不依赖随机端口下的 localStorage） ----------------
+ipcMain.on('prefs-load', (e) => {
+  try {
+    const j = JSON.parse(fs.readFileSync(PREFS_PATH, 'utf-8'));
+    e.returnValue = (j && typeof j === 'object' && !Array.isArray(j)) ? j : null;
+  } catch (err) { e.returnValue = null; }
+});
+
+ipcMain.on('prefs-save', (e, prefs) => {
+  try {
+    if (prefs && typeof prefs === 'object' && !Array.isArray(prefs)) {
+      fs.mkdirSync(USER_DIR, { recursive: true });
+      const tmp = PREFS_PATH + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(prefs), 'utf-8');
+      fs.renameSync(tmp, PREFS_PATH);
+    }
+  } catch (err) { /* ignore */ }
+  e.returnValue = true;
+});
+
 // ---------------- 数据存储位置 ----------------
 function copyMissing(src, dst) {
   let st;
@@ -278,8 +298,13 @@ ipcMain.handle('storage:switch', async (e, target) => {
       return { ok: false, error: '不能选当前数据目录的上级文件夹' };
     }
     fs.mkdirSync(newDir, { recursive: true });
-    // 复制迁移（不删除旧位置的数据，相当于多留一份备份）
-    for (const item of MIGRATE_ITEMS) copyMissing(path.join(oldDir, item), path.join(newDir, item));
+    // 复制迁移整个数据目录（不删除旧位置的数据，相当于多留一份备份）
+    let oldEntries = [];
+    try { oldEntries = fs.readdirSync(oldDir); } catch (err) { oldEntries = []; }
+    for (const name of oldEntries) {
+      if (name.endsWith('.tmp') || name.startsWith('search_index.sqlite')) continue;   // 搜索索引是可重建缓存
+      copyMissing(path.join(oldDir, name), path.join(newDir, name));
+    }
     fs.mkdirSync(USER_DIR, { recursive: true });
     fs.writeFileSync(STORAGE_CFG, JSON.stringify({ data_dir: newDir }, null, 2), 'utf-8');
     logLine(`[${new Date().toISOString()}] storage switched: ${oldDir} -> ${newDir}\n`);

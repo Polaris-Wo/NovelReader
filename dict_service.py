@@ -7,6 +7,7 @@
           "unknown" 词典里查不到（多半是人名、自造词）
   target: 是否属于本次考纲的"目标词"（比低一级考试多出来的那部分词）
 """
+import collections
 import os
 import re
 import sqlite3
@@ -117,6 +118,30 @@ class Dictionary:
     def __init__(self, path: str):
         self.path = path
         self._local = threading.local()
+        self._cache = collections.OrderedDict()
+        self._cache_lock = threading.Lock()
+        try:
+            self._cache_limit = max(0, int(os.environ.get("NOVELREADER_DICT_CACHE") or 20000))
+        except ValueError:
+            self._cache_limit = 20000
+
+    def _cache_get(self, key):
+        if self._cache_limit <= 0:
+            return None
+        with self._cache_lock:
+            val = self._cache.get(key)
+            if val is not None:
+                self._cache.move_to_end(key)
+            return val
+
+    def _cache_put(self, key, val):
+        if self._cache_limit <= 0:
+            return
+        with self._cache_lock:
+            self._cache[key] = val
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_limit:
+                self._cache.popitem(last=False)
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -141,7 +166,12 @@ class Dictionary:
 
     def lookup(self, raw_word: str, exam_key: str) -> dict:
         w = re.sub(r"\s+", " ", (raw_word or "").strip().lower().replace("’", "'"))
-        exam = EXAMS.get(exam_key) or EXAMS["cet4"]
+        exam_key = exam_key if exam_key in EXAMS else "cet4"
+        ckey = (exam_key, w)
+        cached = self._cache_get(ckey)
+        if cached is not None:
+            return cached
+        exam = EXAMS[exam_key]
         is_phrase = " " in w
         row = self._row(w)
         lemma = None
@@ -178,9 +208,11 @@ class Dictionary:
             base = self._row(lemma) or row
 
         if base is None and row is None:
-            return {"word": w, "found": False, "phrase": is_phrase, "level": "unknown", "target": False,
-                    "tags": [], "tag_names": [], "lemma": None, "phonetic": "",
-                    "translation": "", "definition": "", "gloss": "", "frq": 0}
+            res = {"word": w, "found": False, "phrase": is_phrase, "level": "unknown", "target": False,
+                   "tags": [], "tag_names": [], "lemma": None, "phonetic": "",
+                   "translation": "", "definition": "", "gloss": "", "frq": 0}
+            self._cache_put(ckey, res)
+            return res
 
         # 缩略形式优先用自己那一行的释义（couldn't → (=could not)不能），普通词形变化优先用原形释义
         tr_order = (row, base) if is_contraction else (base, row)
@@ -224,7 +256,7 @@ class Dictionary:
         else:
             level = "unknown"
 
-        return {
+        res = {
             "word": w,
             "found": True,
             "phrase": is_phrase,
@@ -239,6 +271,8 @@ class Dictionary:
             "target": is_target,
             "frq": frq,
         }
+        self._cache_put(ckey, res)
+        return res
 
 
 def public_exams():

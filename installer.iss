@@ -3,7 +3,7 @@
 ; 安装布局：<所选上级文件夹>\NovelReader\app（软件本体）+ <所选上级文件夹>\NovelReader\data（默认存储空间）
 
 #define MyAppName "小说精读器"
-#define MyAppVersion "1.2.8"
+#define MyAppVersion "1.3.0"
 #define MyAppExeName "NovelReader.exe"
 
 [Setup]
@@ -12,7 +12,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher=NovelReader
-VersionInfoVersion=1.2.8.0
+VersionInfoVersion=1.3.0.0
 VersionInfoProductName=NovelReader
 VersionInfoDescription=小说精读器 安装程序
 DefaultDirName={code:GetDefaultAppDir}

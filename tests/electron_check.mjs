@@ -117,6 +117,19 @@ async function main() {
     await ev(`document.querySelector('[data-theme-set="light"]').click()`);
     await sleep(200);
 
+    // 阅读偏好持久化：桌面版写入 userData/prefs.json，不依赖随机端口下的 localStorage
+    await ev(`location.hash = '#/settings/reading'`);
+    await waitFor(`!!document.querySelector('#pref-mode [data-pref-mode]')`, 5000, 'reading prefs');
+    check('新用户默认阅读模式为双语对照', await ev(`(document.querySelector('#pref-mode .on') || {}).dataset?.prefMode === 'bi'`));
+    await ev(`document.querySelector('#pref-mode [data-pref-mode="bi"]').click()`);
+    await sleep(200);
+    const prefsFile = path.join(tmpDir, 'prefs.json');
+    const prefsDisk = fs.existsSync(prefsFile) ? JSON.parse(fs.readFileSync(prefsFile, 'utf-8')) : null;
+    const prefsBridge = await ev(`window.novelDesktop.prefs.load()`);
+    check('阅读偏好写入 prefs.json，重启后不随随机端口丢失（main 进程预加载读写）', !!(prefsDisk && prefsDisk.mode === 'bi') && !!(prefsBridge && prefsBridge.mode === 'bi'), JSON.stringify({ prefsDisk, prefsBridge, prefsFile }));
+    await ev(`document.querySelector('#pref-mode [data-pref-mode="en"]').click()`);
+    await sleep(150);
+
     // 设置页：二级目录 + AI 服务商 + 关于 + 存储
     await ev(`location.hash = '#/settings'`);
     await waitFor(`!!document.querySelector('#svc-add')`, 5000, 'settings');

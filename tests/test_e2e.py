@@ -221,6 +221,7 @@ def run():
     web = ThreadingHTTPServer(("127.0.0.1", web_port), WebPage)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     env = dict(os.environ, NOVELREADER_DATA=tmp, PYTHONIOENCODING="utf-8",
+               NOVELREADER_BOOK_CACHE="2",
                NOVELREADER_WIKISOURCE_API=f"http://127.0.0.1:{web_port}/ws_api",
                NOVELREADER_GUTENBERG_BASE=f"http://127.0.0.1:{web_port}/gutenberg",
                NOVELREADER_RELEASES_API=f"http://127.0.0.1:{web_port}/github/releases/latest")
@@ -316,11 +317,24 @@ def run():
         check([c["status"] for c in bk["chapters"]] == ["none", "none", "none"], "all none")
         ch0 = call(f"/api/book/{bid}/chapter/0")
         check(ch0["en"] is None and len(ch0["paragraphs"]) == 3, "chapter 0 untranslated")
+        with open(os.path.join(tmp, "books", bid + ".json"), encoding="utf-8") as f:
+            split_meta = json.load(f)
+        split_dir = os.path.join(tmp, "chapters", bid)
+        check(split_meta.get("storage") == 2 and "paragraphs" not in split_meta
+              and all("paragraphs" not in c for c in split_meta["chapters"])
+              and sorted(os.listdir(split_dir)) == ["chunk-00000.json"],
+              "new book stored as meta + chapter chunk files")
+        with open(os.path.join(split_dir, "chunk-00000.json"), encoding="utf-8") as f:
+            split_chunk = json.load(f)
+        split_ch0 = split_chunk[0]
+        check(split_ch0["paragraphs"][0] == "这是第一段。" and split_ch0["title"] == "第一章 开头", "chapter file content")
 
         print("== 翻译 (含失败段落处理) ==")
         t0 = time.time()
         r = call(f"/api/book/{bid}/translate", {"mode": "list", "chapters": [0, 1]})
         check(r["ok"] is True and r["job"]["status"] == "running", "job started")
+        js = call("/api/job_status")
+        check(isinstance(js.get("active_job"), dict) and js["active_job"]["book_id"] == bid, "lightweight job status endpoint")
         job = None
         while time.time() - t0 < 60:
             job = call(f"/api/book/{bid}/job")["job"]
@@ -387,6 +401,7 @@ def run():
 
         print("== 书库搜索 / 网页链接导入 ==")
         r = call("/api/search", {"query": "reluctantly"})
+        check(os.path.exists(os.path.join(tmp, "search_index.sqlite")), "search index sqlite created")
         hit = [x for x in r["results"] if x["field"] == "en" and x["para_index"] == 1 and x["chapter_index"] == 1]
         check(r["total"] >= 2 and len(hit) == 1 and hit[0]["book_id"] == bid and "reluctantly" in hit[0]["snippet"], f"search en: {r['total']} {r['results'][:2]}")
         check(hit[0]["snippet_zh"].startswith("I am ready"), "en hit carries zh source")
@@ -711,6 +726,30 @@ def run():
         c2 = call(f"/api/book/{abid}/chapter/2")
         c5 = call(f"/api/book/{abid}/chapter/5")
         check(c2["status"] == "done" and c2["en"][0].startswith("EN[") and c5["paragraphs"] == ["己的新内容。"] and c5["status"] == "none", f"translated chapter kept after append: {c2['status']} / new {c5['status']}")
+        # 整本书文件追更：保留已有章节，只追加新章，跨 32 章分块边界也能正确写入
+        parts = ["第一章 甲\n甲的第一段内容。", "第二章 乙\n乙的第一段内容。",
+                 "第三章 丙\n丙的新内容第一段，写得更长一点方便测试。", "第四章 丁\n丁的新内容第一段。",
+                 "第五章 戊\n戊的新内容。", "第六章 己\n己的新内容。"]
+        for i in range(7, 41):
+            parts.append(f"第{i}章 新章{i}\n新章节正文内容第{i}段。")
+        r = call(f"/api/book/{abid}/append", {"text": "\n\n".join(parts)})
+        ab_dir = os.path.join(tmp, "chapters", abid)
+        ab_chunks = sorted(os.listdir(ab_dir))
+        with open(os.path.join(ab_dir, "chunk-00000.json"), encoding="utf-8") as f:
+            ch0_len = len(json.load(f))
+        with open(os.path.join(ab_dir, "chunk-00001.json"), encoding="utf-8") as f:
+            ch1_len = len(json.load(f))
+        check(r["added"] == 34 and r["skipped"] == 6 and r["book"]["chapter_count"] == 40
+              and ab_chunks == ["chunk-00000.json", "chunk-00001.json"] and ch0_len == 32 and ch1_len == 8,
+              f"whole-book append across chunk boundary: {r['added']}/{r['skipped']} chunks={ab_chunks} {ch0_len}/{ch1_len}")
+        c39 = call(f"/api/book/{abid}/chapter/39")
+        c2b = call(f"/api/book/{abid}/chapter/2")
+        check(c39["title"] == "第40章 新章40" and c39["paragraphs"] == ["新章节正文内容第40段。"]
+              and c2b["status"] == "done" and c2b["en"][0].startswith("EN["),
+              "appended chapters across chunks readable, translated chapter preserved")
+        r = call("/api/search", {"query": "新章节正文内容第40段"})
+        check(any(x["book_id"] == abid and x["chapter_index"] == 39 for x in r["results"]),
+              "search index picks up appended chunk incrementally")
 
         print("== 书籍信息 / 封面 ==")
         png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -742,6 +781,7 @@ def run():
         r = call(f"/api/book/{eid}/delete", {})
         check(r["ok"], "delete epub book")
         check(not os.path.exists(cover_file), "cover file removed with book")
+        check(not os.path.exists(os.path.join(tmp, "chapters", eid)), "chapter files removed with book")
         with open(index_path, encoding="utf-8") as f:
             idx_del = json.load(f)
         check(eid not in idx_del.get("books", {}), "deleted book removed from summary index")
@@ -754,6 +794,37 @@ def run():
             check(False, "delete missing should 404")
         except urllib.error.HTTPError as e:
             check(e.code == 404, f"delete missing 404 got {e.code}")
+
+        print("== 旧格式书籍自动迁移 ==")
+        legacy_id = "bdeadbeef0001"
+        legacy = {
+            "id": legacy_id, "title": "旧格式书", "author": "", "lang": "zh", "source_type": "txt",
+            "exam": "cet4", "created_at": 1, "updated_at": 1, "last_chapter": 0, "last_scroll": 0.0, "last_read_at": 0,
+            "chapters": [
+                {"index": 0, "title": "第一章 旧", "paragraphs": ["旧格式正文一。", "旧格式正文二。"], "en": None, "en_title": None},
+                {"index": 1, "title": "第二章 旧", "paragraphs": ["第二章旧正文。"], "en": ["Old English."], "en_title": "Old Chapter"},
+            ],
+        }
+        legacy_path = os.path.join(tmp, "books", legacy_id + ".json")
+        with open(legacy_path, "w", encoding="utf-8") as f:
+            json.dump(legacy, f, ensure_ascii=False)
+        lb = call(f"/api/book/{legacy_id}")
+        check(lb["book"]["chapter_count"] == 2 and lb["chapters"][0]["title"] == "第一章 旧"
+              and lb["chapters"][1]["status"] == "done", f"legacy book readable before migration: {lb}")
+        lch0 = call(f"/api/book/{legacy_id}/chapter/0")
+        lch1 = call(f"/api/book/{legacy_id}/chapter/1")
+        check(lch0["paragraphs"] == ["旧格式正文一。", "旧格式正文二。"] and lch1["en"] == ["Old English."]
+              and lch1["en_title"] == "Old Chapter" and lch1["status"] == "done", "legacy chapter content preserved")
+        with open(legacy_path, encoding="utf-8") as f:
+            migrated = json.load(f)
+        legacy_dir = os.path.join(tmp, "chapters", legacy_id)
+        check(migrated.get("storage") == 2 and all("paragraphs" not in c for c in migrated["chapters"])
+              and os.path.isfile(os.path.join(legacy_dir, "chunk-00000.json")), "legacy book migrated to meta + chapter chunk files")
+        r = call(f"/api/book/{legacy_id}/append", {"text": "第一章 旧\n旧格式正文一。\n\n第三章 新\n新追加正文。"})
+        check(r["added"] == 1 and r["skipped"] == 1 and r["book"]["chapter_count"] == 3
+              and len(json.load(open(os.path.join(legacy_dir, "chunk-00000.json"), encoding="utf-8"))) == 3,
+              f"append after migration dedupes by header: {r['added']}/{r['skipped']}")
+        check(call(f"/api/book/{legacy_id}/chapter/2")["paragraphs"] == ["新追加正文。"], "appended chapter readable")
 
         print("== 重启后持久化 ==")
         proc.terminate()

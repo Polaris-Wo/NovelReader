@@ -82,11 +82,18 @@ function ic(name, size) {
 }
 
 const FAM_NAME = { new: '陌生', fuzzy: '模糊', known: '掌握' };
-const DEFAULT_PREFS = { theme: 'light', fontSize: 20, lineHeight: 1.95, fontFamily: 'serif', pageWidth: 'normal', mode: 'en', showGloss: true, markBeyond: true, tocOpen: true };
+const DEFAULT_PREFS = { theme: 'light', fontSize: 20, lineHeight: 1.95, fontFamily: 'serif', pageWidth: 'normal', mode: 'bi', showGloss: true, markBeyond: true, tocOpen: true };
 
 function loadPrefs() {
-  try { return Object.assign({}, DEFAULT_PREFS, JSON.parse(localStorage.getItem('nr_prefs') || '{}')); }
-  catch (e) { return Object.assign({}, DEFAULT_PREFS); }
+  try {
+    let stored = null;
+    if (window.novelDesktop && window.novelDesktop.prefs) {
+      stored = window.novelDesktop.prefs.load();
+    } else {
+      stored = JSON.parse(localStorage.getItem('nr_prefs') || '{}');
+    }
+    return Object.assign({}, DEFAULT_PREFS, (stored && typeof stored === 'object') ? stored : {});
+  } catch (e) { return Object.assign({}, DEFAULT_PREFS); }
 }
 
 const S = {
@@ -123,9 +130,9 @@ const S = {
 const R = {              // 阅读器状态
   bookId: null, idx: -1, meta: null, chapter: null, popup: null,
   zhState: new Map(), renderToken: 0, lastOpenedBook: null,
-  onlineJob: null, onlinePollTimer: null,
+  onlineJob: null, onlinePollTimer: null, prefetch: null, tocQuery: '',
 };
-const V = { filter: 'all', review: null };   // 生词本状态
+const V = { filter: 'all', query: '', review: null };   // 生词本状态
 
 // ---------------- 基础工具 ----------------
 async function api(path, body) {
@@ -183,6 +190,9 @@ function applyReaderVars() {
 }
 function savePrefs() {
   try { localStorage.setItem('nr_prefs', JSON.stringify(S.prefs)); } catch (e) { /* ignore */ }
+  try {
+    if (window.novelDesktop && window.novelDesktop.prefs) window.novelDesktop.prefs.save(S.prefs);
+  } catch (e) { /* ignore */ }
   applyReaderVars();
 }
 const THEME_MQ = (window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null);
@@ -972,6 +982,7 @@ function stopPolling() { if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTi
 async function startTranslate(bookId, payload) {
   try {
     const res = await api(`/api/book/${bookId}/translate`, payload);
+    if (R.bookId === bookId) R.prefetch = null;
     S.trackingBookId = bookId;
     showJobChip(res.job);
     startPolling();
@@ -986,9 +997,9 @@ async function jobTick() {
   if (ticking) return;
   ticking = true;
   try {
-    const st = await api('/api/state');
-    S.state = st;
-    const job = st.active_job;
+    const js = await api('/api/job_status');
+    const job = js.active_job;
+    if (S.state) S.state.active_job = job;
     if (job && job.status === 'running') {
       showJobChip(job);
       if (S.view === 'reader' && job.book_id === R.bookId) await refreshReaderDuringJob(job);
@@ -1019,14 +1030,26 @@ async function jobTick() {
           R.chapter = await api(`/api/book/${tid}/chapter/${R.idx}`);
         } catch (e) { /* ignore */ }
         renderReader();
+        prefetchNextChapter(tid, R.idx, (R.meta.chapters || []).length);
       }
     }
   } catch (e) { /* 网络抖动忽略 */ }
   finally { ticking = false; }
 }
 
+function prefetchNextChapter(bookId, idx, total) {
+  const next = idx + 1;
+  if (next >= total) { R.prefetch = null; return; }
+  const cur = R.prefetch;
+  if (cur && cur.bookId === bookId && cur.idx === next) return;
+  const item = { bookId, idx: next, promise: null };
+  item.promise = api(`/api/book/${bookId}/chapter/${next}`).catch(() => null);
+  R.prefetch = item;
+}
+
 async function refreshReaderDuringJob(job) {
   if (!R.meta || !R.bookId) return;
+  R.prefetch = null;   // 章节内容可能变化，作废下一章预加载
   try {
     const [ch, meta] = await Promise.all([
       api(`/api/book/${R.bookId}/chapter/${R.idx}`),
@@ -1062,6 +1085,7 @@ async function showReader(bookId, idx) {
       if (switching) {
         R.chapter = null;
         R.idx = -1;
+        R.tocQuery = '';
       }
     } catch (e) {
       toast(e.message, 'error');
@@ -1073,10 +1097,20 @@ async function showReader(bookId, idx) {
   if (!chapters.length) { location.hash = '#/'; return; }
   if (isNaN(idx)) idx = 0;
   idx = Math.max(0, Math.min(chapters.length - 1, idx));
-  try {
-    R.chapter = await api(`/api/book/${bookId}/chapter/${idx}`);
-  } catch (e) { toast(e.message, 'error'); return; }
+  let chData = null;
+  const pf = R.prefetch;
+  if (pf && pf.bookId === bookId && pf.idx === idx) {
+    try { chData = await pf.promise; } catch (e) { chData = null; }
+    if (R.prefetch === pf) R.prefetch = null;
+  }
+  if (!chData) {
+    try {
+      chData = await api(`/api/book/${bookId}/chapter/${idx}`);
+    } catch (e) { toast(e.message, 'error'); return; }
+  }
+  R.chapter = chData;
   R.idx = idx;
+  prefetchNextChapter(bookId, idx, chapters.length);
   R.zhState = new Map();
   stopOnlinePoll();
   R.onlineJob = R.meta.online_job || null;
@@ -1086,6 +1120,8 @@ async function showReader(bookId, idx) {
   setTitlebar(R.meta.book.title);
   startReadingClock(bookId);
   if (!$('#reader')) renderReaderShell();
+  const tocFilterEl = $('#toc-filter');
+  if (tocFilterEl) tocFilterEl.value = R.tocQuery || '';
   await renderReader(false);
   requestAnimationFrame(() => {
     const sc = $('#reader-scroll');
@@ -1116,6 +1152,7 @@ function renderReaderShell() {
       <div class="toc-head">
         <div class="toc-title">目录</div>
         <div class="toc-progress">已译 <b id="toc-done">0</b> / <span id="toc-total">0</span> 章</div>
+        <input id="toc-filter" class="toc-filter" type="text" placeholder="筛选章节标题…" autocomplete="off" spellcheck="false">
         <button class="btn small primary" id="toc-tr-all" data-act="tr-pick" title="选择要翻译的章节：未完成章节 / 指定范围 / 全部">翻译章节…</button>
       </div>
       <div class="toc-list" id="toc-list"></div>
@@ -1163,6 +1200,14 @@ function renderReaderShell() {
     const t = $('#toc');
     if (t) t.classList.toggle('collapsed', !S.prefs.tocOpen);
   };
+  const tocFilter = $('#toc-filter');
+  if (tocFilter) {
+    tocFilter.value = R.tocQuery || '';
+    tocFilter.addEventListener('input', () => {
+      R.tocQuery = tocFilter.value;
+      renderToc();
+    });
+  }
   const aaBtn = $('#btn-aa');
   if (aaBtn) aaBtn.onclick = (e) => {
     e.stopPropagation();
@@ -1420,7 +1465,11 @@ function renderToc() {
   const job = (!orig && S.state && S.state.active_job && S.state.active_job.book_id === R.bookId && S.state.active_job.status === 'running') ? S.state.active_job : null;
   const curJobCh = job && job.chapter_progress ? job.chapter_progress.index : (job ? job.current_chapter : null);
   const ojob = R.onlineJob;
-  list.innerHTML = chapters.map((c) => {
+  const q = (R.tocQuery || '').trim().toLowerCase();
+  const tf = $('#toc-filter');
+  if (tf) tf.placeholder = `筛选章节标题（共 ${chapters.length} 章）`;
+  const shown = q ? chapters.filter((c) => String(c.title || '').toLowerCase().includes(q)) : chapters;
+  list.innerHTML = shown.length ? shown.map((c) => {
     const running = job && curJobCh === c.index;
     let dotCls;
     let st;
@@ -1437,7 +1486,7 @@ function renderToc() {
       <span class="toc-name" title="${escAttr(c.title)}">${c.index + 1}. ${esc(c.title)}</span>
       <span class="toc-st">${st}</span>
     </button>`;
-  }).join('');
+  }).join('') : `<div class="toc-empty">没有匹配「${esc(R.tocQuery || '')}」的章节</div>`;
   const active = $('#toc-list .toc-item.active');
   if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
 }
@@ -2926,20 +2975,41 @@ function vocabCard(w) {
   </div>`;
 }
 
+function vocabFiltered(words) {
+  const f = V.filter;
+  const q = (V.query || '').trim().toLowerCase();
+  return words.filter((w) => {
+    if (f !== 'all' && w.familiarity !== f) return false;
+    if (!q) return true;
+    const hay = [w.word, w.display, w.translation, w.context_en, w.context_zh, w.book_title].join(' ').toLowerCase();
+    return hay.includes(q);
+  }).sort((a, b) => (b.added_at || 0) - (a.added_at || 0));
+}
+
+function vocabListHtml(words, filtered) {
+  if (!words.length) return '<div class="empty">生词本还是空的<br>阅读英文时点任意单词，再点「陌生 / 模糊 / 掌握」就会收藏到这里</div>';
+  if (!filtered.length) return `<div class="empty">${(V.query || '').trim() ? `没有匹配「${esc(V.query.trim())}」的单词` : '这个分类下还没有单词'}</div>`;
+  return filtered.map(vocabCard).join('');
+}
+
+function renderVocabList() {
+  const words = S.vocabWords || [];
+  const list = $('#vocab-list');
+  if (list) list.innerHTML = vocabListHtml(words, vocabFiltered(words));
+}
+
 function renderVocab() {
   const words = S.vocabWords || [];
   const f = V.filter;
-  const filtered = words.filter((w) => f === 'all' || w.familiarity === f).sort((a, b) => (b.added_at || 0) - (a.added_at || 0));
+  const filtered = vocabFiltered(words);
   const counts = { all: words.length, new: 0, fuzzy: 0, known: 0 };
   words.forEach((w) => { counts[w.familiarity] = (counts[w.familiarity] || 0) + 1; });
-  let listHtml;
-  if (!words.length) listHtml = '<div class="empty">生词本还是空的<br>阅读英文时点任意单词，再点「陌生 / 模糊 / 掌握」就会收藏到这里</div>';
-  else if (!filtered.length) listHtml = '<div class="empty">这个分类下还没有单词</div>';
-  else listHtml = filtered.map(vocabCard).join('');
+  const listHtml = vocabListHtml(words, filtered);
   $('#app').innerHTML = `<main class="page"><div class="page-inner">
     <div class="page-head">
       <div><h1>生词本 <span class="muted">共 ${words.length} 个</span></h1></div>
       <div class="vocab-tools">
+        <input id="vocab-search" class="vocab-search" type="text" value="${escAttr(V.query || '')}" placeholder="搜索单词 / 释义 / 例句…" autocomplete="off" spellcheck="false">
         <div class="chips" id="vocab-filter">
           ${[['all', '全部'], ['new', '陌生'], ['fuzzy', '模糊'], ['known', '掌握']].map(([k, n]) => `<button class="chip ${f === k ? 'on' : ''}" data-filter="${k}">${n} ${counts[k] || 0}</button>`).join('')}
         </div>
@@ -2948,6 +3018,8 @@ function renderVocab() {
     </div>
     <div class="vocab-list" id="vocab-list">${listHtml}</div>
   </div></main>`;
+  const vs = $('#vocab-search');
+  if (vs) vs.addEventListener('input', () => { V.query = vs.value; renderVocabList(); });
 }
 
 async function changeVocabFam(word, fam) {
@@ -3393,7 +3465,7 @@ function readingTabHtml(st) {
   const lh = Number(pref.lineHeight || 1.95);
   const fam = pref.fontFamily === 'sans' ? 'sans' : 'serif';
   const width = ['narrow', 'normal', 'wide'].includes(pref.pageWidth) ? pref.pageWidth : 'normal';
-  const mode = ['en', 'bi', 'zh'].includes(pref.mode) ? pref.mode : 'en';
+  const mode = ['en', 'bi', 'zh'].includes(pref.mode) ? pref.mode : 'bi';
   const beyondState = beyondStateOfPrefs();
   return `<section class="card">
     <h2>阅读默认偏好</h2>
@@ -3465,7 +3537,7 @@ function bindReadingPrefs() {
     $$('#pref-width [data-pref-width]').forEach((x) => x.classList.toggle('on', x === b));
   }));
   $$('#pref-mode [data-pref-mode]').forEach((b) => b.addEventListener('click', () => {
-    S.prefs.mode = ['en', 'bi', 'zh'].includes(b.dataset.prefMode) ? b.dataset.prefMode : 'en';
+    S.prefs.mode = ['en', 'bi', 'zh'].includes(b.dataset.prefMode) ? b.dataset.prefMode : 'bi';
     savePrefs();
     $$('#pref-mode [data-pref-mode]').forEach((x) => x.classList.toggle('on', x === b));
   }));
@@ -4097,6 +4169,7 @@ async function route() {
     stopReadingClock(true);   // 离开阅读器：把这次阅读时长记下来
     stopOnlinePoll();
     ttsStop();
+    R.prefetch = null;
     if (S.isFullscreen || document.fullscreenElement) toggleFullscreen(true);   // 离开阅读器自动退出全屏，避免界面缺少导航
   }
   if (h.startsWith('book/')) {

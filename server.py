@@ -7,9 +7,12 @@
 import base64
 import collections
 import copy
+import hashlib
 import json
 import os
 import re
+import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -26,13 +29,14 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.2.8"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.3.0"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("NOVELREADER_DATA") or os.path.join(ROOT, "data")
 BOOKS_DIR = os.path.join(DATA_DIR, "books")
+CHAPTERS_DIR = os.path.join(DATA_DIR, "chapters")
 COVERS_DIR = os.path.join(DATA_DIR, "covers")
 STATIC_DIR = os.path.join(ROOT, "static")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
@@ -41,7 +45,9 @@ STATS_PATH = os.path.join(DATA_DIR, "stats.json")
 NOTES_PATH = os.path.join(DATA_DIR, "notes.json")
 PROGRESS_PATH = os.path.join(DATA_DIR, "progress.json")
 LIBRARY_INDEX_PATH = os.path.join(DATA_DIR, "library_index.json")
+SEARCH_DB_PATH = os.path.join(DATA_DIR, "search_index.sqlite")
 LIBRARY_INDEX_VERSION = 1
+BOOK_STORAGE_VERSION = 2   # 2 = 书籍 meta 与分章文件分开存储
 DICT_PATH = os.path.join(DATA_DIR, "dictionary.sqlite")
 if not os.path.exists(DICT_PATH):
     DICT_PATH = os.path.join(ROOT, "data", "dictionary.sqlite")
@@ -65,7 +71,11 @@ PROVIDER_NAMES = {
 }
 
 LOCK = threading.RLock()
-BOOKS = {}        # book_id -> book dict (内存缓存，只缓存实际打开/用到的书)
+BOOKS = collections.OrderedDict()  # book_id -> book dict（LRU 内存缓存，只缓存实际打开/用到的书）
+try:
+    MAX_BOOK_CACHE = max(1, int(os.environ.get("NOVELREADER_BOOK_CACHE") or 4))
+except ValueError:
+    MAX_BOOK_CACHE = 4
 PROGRESS = None   # book_id -> {last_chapter, last_scroll, last_read_at}（轻量进度文件）
 LIBRARY_INDEX = None  # 书库摘要索引（按书籍文件 mtime/size 校验）
 JOBS = {}         # book_id -> 最近一次任务状态
@@ -73,6 +83,7 @@ ACTIVE_JOB = {"book_id": None}
 ONLINE_JOBS = {}  # book_id -> 公版书库章节下载进度
 EXPLAIN_CACHE = {}
 DICT = None
+DICT_COUNT = 0
 
 
 def now():
@@ -226,6 +237,509 @@ def _atomic_write_json(path: str, obj):
     os.replace(tmp, path)
 
 
+# ---------------- 书籍存储 v2：书籍 meta + 分章文件 ----------------
+
+CHAPTER_CHUNK_SIZE = 32   # 分块存放章节正文，每块 32 章
+CHUNK_CACHE = collections.OrderedDict()   # (book_id, chunk_idx) -> chapters list
+MAX_CHUNK_CACHE = 32
+
+
+def _chapter_dir(book_id: str) -> str:
+    return os.path.join(CHAPTERS_DIR, book_id)
+
+
+def _clear_chunk_cache(book_id: str = ""):
+    if not book_id:
+        CHUNK_CACHE.clear()
+        return
+    for key in [k for k in CHUNK_CACHE.keys() if k[0] == book_id]:
+        CHUNK_CACHE.pop(key, None)
+
+
+def _cache_chunk(book_id: str, chunk_idx: int, arr: list):
+    key = (book_id, chunk_idx)
+    CHUNK_CACHE[key] = arr
+    CHUNK_CACHE.move_to_end(key)
+    while len(CHUNK_CACHE) > MAX_CHUNK_CACHE:
+        CHUNK_CACHE.popitem(last=False)
+
+
+def _chunk_path(book_id: str, chunk_idx: int) -> str:
+    return os.path.join(_chapter_dir(book_id), f"chunk-{int(chunk_idx):05d}.json")
+
+
+def _chapter_body(idx: int, ch: dict) -> dict:
+    return {
+        "index": idx,
+        "title": (ch.get("title") or f"第{idx + 1}章")[:80],
+        "paragraphs": ch.get("paragraphs") or [],
+        "en": ch.get("en"),
+        "en_title": ch.get("en_title"),
+    }
+
+
+def _placeholder_chapter(idx: int, header: dict = None) -> dict:
+    h = header if isinstance(header, dict) else {}
+    return {"index": idx, "title": h.get("title") or f"第{idx + 1}章", "paragraphs": [],
+            "en": None, "en_title": h.get("en_title")}
+
+
+def _is_split_book(book: dict) -> bool:
+    return book.get("storage") == BOOK_STORAGE_VERSION
+
+
+def _read_chunk(book_id: str, chunk_idx: int):
+    key = (book_id, chunk_idx)
+    if key in CHUNK_CACHE:
+        CHUNK_CACHE.move_to_end(key)
+        return CHUNK_CACHE[key]
+    try:
+        with open(_chunk_path(book_id, chunk_idx), encoding="utf-8") as f:
+            arr = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(arr, list):
+        return None
+    _cache_chunk(book_id, chunk_idx, arr)
+    return arr
+
+
+def _write_chunk(book_id: str, chunk_idx: int, arr: list):
+    cdir = _chapter_dir(book_id)
+    if not os.path.isdir(cdir):
+        os.makedirs(cdir, exist_ok=True)
+    _atomic_write_json(_chunk_path(book_id, chunk_idx), arr)
+    _cache_chunk(book_id, chunk_idx, arr)
+
+
+def _write_chunks(book_id: str, bodies: list):
+    """把正文按块写入；全空块可跳过（读取时会按 header 补空章节）。"""
+    for ci in range(0, len(bodies), CHAPTER_CHUNK_SIZE):
+        part = bodies[ci:ci + CHAPTER_CHUNK_SIZE]
+        if any((p.get("paragraphs") or p.get("en")) for p in part if isinstance(p, dict)):
+            _write_chunk(book_id, ci // CHAPTER_CHUNK_SIZE, part)
+
+
+def _read_chapter_file(book_id: str, idx: int):
+    ci, off = divmod(idx, CHAPTER_CHUNK_SIZE)
+    arr = _read_chunk(book_id, ci)
+    if arr is None or off >= len(arr) or not isinstance(arr[off], dict):
+        return None
+    return arr[off]
+
+
+def _load_chunk_for_write(book: dict, chunk_idx: int) -> list:
+    arr = _read_chunk(book["id"], chunk_idx)
+    if isinstance(arr, list):
+        return list(arr)
+    headers = book.get("chapters") or []
+    start = chunk_idx * CHAPTER_CHUNK_SIZE
+    end = min(start + CHAPTER_CHUNK_SIZE, len(headers))
+    return [_placeholder_chapter(i, headers[i]) for i in range(start, end)]
+
+
+def _put_chapter_in_chunk(arr: list, chunk_idx: int, idx: int, ch: dict, headers: list):
+    off = idx - chunk_idx * CHAPTER_CHUNK_SIZE
+    while len(arr) <= off:
+        i = chunk_idx * CHAPTER_CHUNK_SIZE + len(arr)
+        h = headers[i] if 0 <= i < len(headers) else None
+        arr.append(_placeholder_chapter(i, h))
+    arr[off] = _chapter_body(idx, ch)
+
+
+def _write_chapter_body(book: dict, idx: int, ch: dict):
+    ci = idx // CHAPTER_CHUNK_SIZE
+    arr = _load_chunk_for_write(book, ci)
+    _put_chapter_in_chunk(arr, ci, idx, ch, book.get("chapters") or [])
+    _write_chunk(book["id"], ci, arr)
+
+
+def _para_key(paras: list) -> str:
+    if not paras:
+        return ""
+    return hashlib.sha1(_norm_para(paras[0]).encode("utf-8")).hexdigest()[:20]
+
+
+def _chapter_header(idx: int, ch: dict, lang: str = "zh") -> dict:
+    ps = ch.get("paragraphs") or []
+    return {
+        "index": idx,
+        "title": (ch.get("title") or f"第{idx + 1}章")[:80],
+        "en_title": ch.get("en_title"),
+        "status": chapter_status(ch, lang),
+        "para_count": len(ps),
+        "total_chars": sum(len(p or "") for p in ps),
+        "first_key": _para_key(ps),
+    }
+
+
+def _header_to_compact(h: dict) -> list:
+    h = h if isinstance(h, dict) else {}
+    return [
+        h.get("title") or "",
+        h.get("en_title") or "",
+        h.get("status") or "none",
+        int(h.get("para_count") or 0),
+        int(h.get("total_chars") or 0),
+        h.get("first_key") or "",
+    ]
+
+
+def _header_from_compact(row, idx: int = 0) -> dict:
+    if isinstance(row, dict):
+        row.setdefault("index", idx)
+        return row
+    row = row if isinstance(row, list) else []
+    def g(i, default):
+        return row[i] if i < len(row) and row[i] is not None else default
+    return {
+        "index": idx,
+        "title": g(0, "") or "",
+        "en_title": g(1, "") or None,
+        "status": g(2, "none") or "none",
+        "para_count": int(g(3, 0) or 0),
+        "total_chars": int(g(4, 0) or 0),
+        "first_key": g(5, "") or "",
+    }
+
+
+def _book_meta_payload(book: dict) -> dict:
+    if not _is_split_book(book):
+        return book
+    out = dict(book)
+    out["chapters"] = [_header_to_compact(h) for h in (book.get("chapters") or [])]
+    return out
+
+
+def _write_book_meta(book: dict):
+    _atomic_write_json(_book_path(book["id"]), _book_meta_payload(book))
+
+
+def _entry_status(ch: dict, lang: str = "zh") -> str:
+    if isinstance(ch, dict) and "status" in ch and "paragraphs" not in ch and "en" not in ch:
+        return ch.get("status") or "none"
+    return chapter_status(ch, lang)
+
+
+def _entry_para_count(ch: dict) -> int:
+    if isinstance(ch, dict) and "para_count" in ch and "paragraphs" not in ch:
+        return int(ch.get("para_count") or 0)
+    return len((ch or {}).get("paragraphs") or [])
+
+
+def _entry_total_chars(ch: dict) -> int:
+    if isinstance(ch, dict) and "total_chars" in ch and "paragraphs" not in ch:
+        return int(ch.get("total_chars") or 0)
+    return sum(len(p or "") for p in ((ch or {}).get("paragraphs") or []))
+
+
+def _entry_first_key(ch: dict) -> str:
+    if isinstance(ch, dict) and "first_key" in ch and "paragraphs" not in ch:
+        return ch.get("first_key") or ""
+    ps = (ch or {}).get("paragraphs") or []
+    return _para_key(ps)
+
+
+def get_chapter(book: dict, idx: int) -> dict:
+    """读取章节正文；分章存储的书只读这一章的文件。"""
+    chapters = book.get("chapters") or []
+    if idx < 0 or idx >= len(chapters):
+        raise KeyError("章节不存在")
+    if not _is_split_book(book):
+        return chapters[idx]
+    ch = _read_chapter_file(book["id"], idx)
+    if ch is not None:
+        out = dict(ch)
+        out["index"] = idx
+        out["paragraphs"] = list(ch.get("paragraphs") or [])
+        if isinstance(ch.get("en"), list):
+            out["en"] = list(ch["en"])
+        return out
+    h = chapters[idx] if isinstance(chapters[idx], dict) else {}
+    return _placeholder_chapter(idx, h)
+
+
+def save_chapter(book: dict, idx: int, ch: dict):
+    """写回一章（分章存储只写所属章节块和变化后的 header，不重写整本书）。"""
+    with LOCK:
+        if not _is_split_book(book):
+            book.setdefault("chapters", [])[idx] = ch
+            save_book(book)
+            return
+        headers = book.setdefault("chapters", [])
+        _write_chapter_body(book, idx, ch)
+        old = headers[idx] if 0 <= idx < len(headers) else {}
+        new = _chapter_header(idx, ch, book_lang(book))
+        headers[idx] = new
+        if new != old:
+            save_book(book)
+
+
+def save_chapters(book: dict, pairs: list):
+    """批量写回多章，只在 header 有变化时写一次书籍 meta 和摘要索引。"""
+    if not pairs:
+        return
+    with LOCK:
+        if not _is_split_book(book):
+            for idx, ch in pairs:
+                book.setdefault("chapters", [])[idx] = ch
+            save_book(book)
+            return
+        headers = book.setdefault("chapters", [])
+        changed = False
+        by_chunk = {}
+        for idx, ch in pairs:
+            ci = idx // CHAPTER_CHUNK_SIZE
+            if ci not in by_chunk:
+                by_chunk[ci] = _load_chunk_for_write(book, ci)
+            _put_chapter_in_chunk(by_chunk[ci], ci, idx, ch, headers)
+            old = headers[idx] if 0 <= idx < len(headers) else {}
+            new = _chapter_header(idx, ch, book_lang(book))
+            headers[idx] = new
+            if new != old:
+                changed = True
+        for ci, arr in by_chunk.items():
+            _write_chunk(book["id"], ci, arr)
+        if changed:
+            save_book(book)
+
+
+def _append_chapter(book: dict, ch: dict) -> int:
+    chapters = book.setdefault("chapters", [])
+    idx = len(chapters)
+    if _is_split_book(book):
+        body = _chapter_body(idx, {"title": ch.get("title"), "paragraphs": ch.get("paragraphs") or []})
+        if body["paragraphs"]:
+            _write_chapter_body(book, idx, body)
+        chapters.append(_chapter_header(idx, body, book_lang(book)))
+    else:
+        chapters.append({"index": idx, "title": (ch.get("title") or f"第{idx + 1}章")[:80],
+                         "paragraphs": ch.get("paragraphs") or [], "en": None, "en_title": None})
+    return idx
+
+
+def _migrate_book_to_split(book: dict) -> dict:
+    """旧版整本书 JSON 自动迁移为 meta + 章节块文件（先写全部章节块，最后原子替换 meta）。"""
+    bid = book["id"]
+    old_chapters = book.get("chapters") or []
+    _clear_chunk_cache(bid)
+    cdir = _chapter_dir(bid)
+    if os.path.isdir(cdir):
+        shutil.rmtree(cdir)
+    os.makedirs(cdir, exist_ok=True)
+    lang = book_lang(book)
+    headers = []
+    bodies = []
+    for i, raw in enumerate(old_chapters):
+        ch = dict(raw) if isinstance(raw, dict) else {}
+        ch["index"] = i
+        ch.setdefault("title", f"第{i + 1}章")
+        ch.setdefault("paragraphs", [])
+        ch.setdefault("en", None)
+        ch.setdefault("en_title", None)
+        bodies.append(_chapter_body(i, ch))
+        headers.append(_chapter_header(i, ch, lang))
+    _write_chunks(bid, bodies)
+    meta = {k: v for k, v in book.items() if k != "chapters"}
+    meta["storage"] = BOOK_STORAGE_VERSION
+    meta["chapters"] = headers
+    _write_book_meta(meta)
+    try:
+        _update_index_entry(meta)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+    return meta
+
+
+# ---------------- 全文搜索索引（SQLite LIKE 扫描，随章节块增量同步） ----------------
+
+_SEARCH_LOCAL = threading.local()
+_SEARCH_DB_LOCK = threading.Lock()
+
+
+def _search_conn():
+    conn = getattr(_SEARCH_LOCAL, "conn", None)
+    if conn is not None:
+        return conn
+    os.makedirs(DATA_DIR, exist_ok=True)
+    conn = sqlite3.connect(SEARCH_DB_PATH, timeout=15)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=15000")
+    try:
+        with _SEARCH_DB_LOCK:
+            conn.execute("""CREATE TABLE IF NOT EXISTS paras (
+                book_id TEXT NOT NULL, chapter INTEGER NOT NULL, para INTEGER NOT NULL,
+                zh TEXT NOT NULL, en TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (book_id, chapter, para))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS chunk_state (
+                book_id TEXT NOT NULL, chunk INTEGER NOT NULL,
+                mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
+                PRIMARY KEY (book_id, chunk))""")
+            conn.commit()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+    _SEARCH_LOCAL.conn = conn
+    return conn
+
+
+def _sync_search_index(books: list):
+    """增量同步搜索索引：书籍块文件 mtime/size 没变就跳过，变了重建该块。"""
+    conn = _search_conn()
+    present = {b["id"] for b in books}
+    old_ids = set()
+    for table in ("paras", "chunk_state"):
+        try:
+            old_ids.update(r[0] for r in conn.execute(f"SELECT DISTINCT book_id FROM {table}").fetchall())
+        except Exception:  # noqa: BLE001
+            pass
+    for bid in old_ids - present:
+        conn.execute("DELETE FROM paras WHERE book_id=?", (bid,))
+        conn.execute("DELETE FROM chunk_state WHERE book_id=?", (bid,))
+    for book in books:
+        bid = book["id"]
+        cdir = _chapter_dir(bid)
+        try:
+            names = os.listdir(cdir) if os.path.isdir(cdir) else []
+        except OSError:
+            names = []
+        chunk_files = {}
+        for name in names:
+            m = re.match(r"^chunk-(\d+)\.json$", name)
+            if m:
+                chunk_files[int(m.group(1))] = name
+        known = {r[0]: (r[1], r[2]) for r in conn.execute(
+            "SELECT chunk, mtime_ns, size FROM chunk_state WHERE book_id=?", (bid,)).fetchall()}
+        for ci in list(known.keys()):
+            if ci not in chunk_files:
+                conn.execute("DELETE FROM chunk_state WHERE book_id=? AND chunk=?", (bid, ci))
+                start = ci * CHAPTER_CHUNK_SIZE
+                conn.execute("DELETE FROM paras WHERE book_id=? AND chapter>=? AND chapter<?",
+                             (bid, start, start + CHAPTER_CHUNK_SIZE))
+        for ci, name in chunk_files.items():
+            path = os.path.join(cdir, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if known.get(ci) == (st.st_mtime_ns, st.st_size):
+                continue
+            try:
+                with open(path, encoding="utf-8") as f:
+                    arr = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(arr, list):
+                arr = []
+            start = ci * CHAPTER_CHUNK_SIZE
+            conn.execute("DELETE FROM paras WHERE book_id=? AND chapter>=? AND chapter<?",
+                         (bid, start, start + CHAPTER_CHUNK_SIZE))
+            rows = []
+            for off, ch in enumerate(arr):
+                if not isinstance(ch, dict):
+                    continue
+                cidx = start + off
+                paras = ch.get("paragraphs") or []
+                en_list = ch.get("en") if isinstance(ch.get("en"), list) else []
+                for pi, zh in enumerate(paras):
+                    en = en_list[pi] if pi < len(en_list) and isinstance(en_list[pi], str) else ""
+                    rows.append((bid, cidx, pi, zh or "", en or ""))
+            if rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO paras (book_id, chapter, para, zh, en) VALUES (?,?,?,?,?)", rows)
+            conn.execute(
+                "INSERT OR REPLACE INTO chunk_state (book_id, chunk, mtime_ns, size) VALUES (?,?,?,?)",
+                (bid, ci, st.st_mtime_ns, st.st_size))
+    conn.commit()
+
+
+def _like_pattern(term: str) -> str:
+    s = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"%{s}%"
+
+
+def _search_hits_db(conn, terms: list) -> dict:
+    pats = [_like_pattern(t) for t in terms]
+    zh_cond = " AND ".join("zh LIKE ? ESCAPE '!'" for _ in terms)
+    en_cond = " AND ".join("en LIKE ? ESCAPE '!'" for _ in terms)
+    sql = (f"SELECT book_id, chapter, para, zh, en FROM paras "
+           f"WHERE ({zh_cond}) OR ({en_cond}) ORDER BY book_id, chapter, para")
+    rows = conn.execute(sql, pats + pats).fetchall()
+    hits = {}
+    for bid, ci, pi, zh, en in rows:
+        zh_l = (zh or "").lower()
+        en_l = (en or "").lower()
+        zh_hit = all(t in zh_l for t in terms)
+        en_hit = bool(en) and all(t in en_l for t in terms)
+        if zh_hit or en_hit:
+            hits.setdefault((bid, ci), []).append((pi, zh or "", en or "", zh_hit, en_hit))
+    return hits
+
+
+def _search_hits_scan(books: list, terms: list) -> dict:
+    hits = {}
+    for book in books:
+        bid = book["id"]
+        for ci in range(len(book.get("chapters") or [])):
+            ch = get_chapter(book, ci)
+            paras = ch.get("paragraphs") or []
+            en_list = ch.get("en") if isinstance(ch.get("en"), list) else []
+            for pi, zh in enumerate(paras):
+                en = en_list[pi] if pi < len(en_list) and isinstance(en_list[pi], str) else ""
+                zh_l = (zh or "").lower()
+                en_l = (en or "").lower()
+                zh_hit = all(t in zh_l for t in terms)
+                en_hit = bool(en) and all(t in en_l for t in terms)
+                if zh_hit or en_hit:
+                    hits.setdefault((bid, ci), []).append((pi, zh or "", en or "", zh_hit, en_hit))
+    return hits
+
+
+def _search_build_results(books: list, terms: list, limit: int, q_ascii: bool, hits: dict):
+    results = []
+    total = 0
+
+    def add(item):
+        nonlocal total
+        total += 1
+        if len(results) < limit:
+            results.append(item)
+
+    for book in books:
+        bid = book["id"]
+        b_title = book.get("title", "")
+        b_l = b_title.lower()
+        if all(t in b_l for t in terms):
+            add({"book_id": bid, "book_title": b_title, "chapter_index": -1, "chapter_title": "",
+                 "para_index": -1, "field": "book", "snippet": b_title, "snippet_zh": ""})
+        for ci, hdr in enumerate(book.get("chapters", [])):
+            c_title = hdr.get("title", "")
+            c_l = c_title.lower()
+            if all(t in c_l for t in terms):
+                add({"book_id": bid, "book_title": b_title, "chapter_index": ci, "chapter_title": c_title,
+                     "para_index": -1, "field": "chapter", "snippet": c_title, "snippet_zh": ""})
+            per_book = 0
+            for pi, zh, en, zh_hit, en_hit in hits.get((bid, ci), []):
+                total += 1
+                if len(results) >= limit or per_book >= 12:
+                    continue
+                per_book += 1
+                prefer_en = en_hit and (not zh_hit or q_ascii)
+                if prefer_en:
+                    results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
+                                    "chapter_title": c_title, "para_index": pi, "field": "en",
+                                    "snippet": _make_snippet(en, terms), "snippet_zh": zh[:90]})
+                else:
+                    results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
+                                    "chapter_title": c_title, "para_index": pi, "field": "zh",
+                                    "snippet": _make_snippet(zh, terms), "snippet_zh": ""})
+    return total, results
+
+
 def _load_library_index() -> dict:
     global LIBRARY_INDEX
     if LIBRARY_INDEX is None:
@@ -267,6 +781,22 @@ def _summary_with_live(book_id: str, summary: dict) -> dict:
     return s
 
 
+def _book_title_fast(book_id: str) -> str:
+    """取书名：优先用摘要索引，索引失效时再读书籍 meta，不加载章节。"""
+    try:
+        st = os.stat(_book_path(book_id))
+        ent = _load_library_index()["books"].get(book_id)
+        if (isinstance(ent, dict) and ent.get("mtime_ns") == st.st_mtime_ns
+                and ent.get("size") == st.st_size and isinstance(ent.get("summary"), dict)):
+            return str(ent["summary"].get("title") or "")
+    except (OSError, KeyError):
+        pass
+    try:
+        return str(get_book(book_id).get("title") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _update_index_entry(book: dict, write: bool = True):
     """用内存中的书更新摘要索引（书籍文件已存在）。"""
     try:
@@ -289,7 +819,7 @@ def _update_index_entry(book: dict, write: bool = True):
 def save_book(book: dict):
     with LOCK:
         book["updated_at"] = now()
-        _atomic_write_json(_book_path(book["id"]), book)
+        _write_book_meta(book)
         _update_index_entry(book)
 
 
@@ -323,10 +853,33 @@ def _apply_progress(book: dict) -> dict:
     return book
 
 
+def _evict_books(keep_id: str = ""):
+    """BOOKS 是 LRU 缓存：超过上限时淘汰最久没用的书；正在翻译/下载的书不淘汰。"""
+    if len(BOOKS) <= MAX_BOOK_CACHE:
+        return
+    protected = set()
+    for bid, job in list(JOBS.items()):
+        if job and job.get("status") == "running":
+            protected.add(bid)
+    for bid, job in list(ONLINE_JOBS.items()):
+        if job and job.get("status") == "running":
+            protected.add(bid)
+    if ACTIVE_JOB.get("book_id"):
+        protected.add(ACTIVE_JOB["book_id"])
+    for bid in list(BOOKS.keys()):
+        if len(BOOKS) <= MAX_BOOK_CACHE:
+            break
+        if bid == keep_id or bid in protected:
+            continue
+        BOOKS.pop(bid, None)
+        _clear_chunk_cache(bid)
+
+
 def get_book(book_id: str) -> dict:
     if not re.match(r"^b[0-9a-f]{6,}$", book_id or ""):
         raise KeyError("书籍不存在")
     if book_id in BOOKS:
+        BOOKS.move_to_end(book_id)
         return BOOKS[book_id]
     path = _book_path(book_id)
     if not os.path.exists(path):
@@ -334,7 +887,15 @@ def get_book(book_id: str) -> dict:
     with open(path, encoding="utf-8") as f:
         book = json.load(f)
     _apply_progress(book)
+    if not _is_split_book(book):
+        try:
+            book = _migrate_book_to_split(book)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+    elif isinstance(book.get("chapters"), list):
+        book["chapters"] = [_header_from_compact(h, i) for i, h in enumerate(book["chapters"])]
     BOOKS[book_id] = book
+    _evict_books(book_id)
     return book
 
 
@@ -407,7 +968,7 @@ def book_summary(book: dict) -> dict:
     lang = book_lang(book)
     done = partial = 0
     for ch in chapters:
-        st = chapter_status(ch, lang)
+        st = _entry_status(ch, lang)
         if st == "done":
             done += 1
         elif st == "partial":
@@ -437,7 +998,7 @@ def book_summary(book: dict) -> dict:
         "cover_updated_at": book.get("cover_updated_at", 0),
         "job_running": job_running,
         "online_job": ojob if (ojob and ojob.get("status") == "running") else None,
-        "total_chars": sum(len("".join(c.get("paragraphs", []))) for c in chapters),
+        "total_chars": sum(_entry_total_chars(c) for c in chapters),
     }
 
 
@@ -445,14 +1006,15 @@ def chapter_view(book: dict, idx: int) -> dict:
     chapters = book.get("chapters", [])
     if idx < 0 or idx >= len(chapters):
         raise KeyError("章节不存在")
-    ch = chapters[idx]
+    ch = get_chapter(book, idx)
     lang = book_lang(book)
+    paras = ch.get("paragraphs", [])
     return {
         "index": idx,
         "title": ch.get("title", ""),
         "en_title": ch.get("en_title"),
-        "paragraphs": ch.get("paragraphs", []),
-        "en": ch.get("en") if isinstance(ch.get("en"), list) and len(ch.get("en") or []) == len(ch.get("paragraphs", [])) else None,
+        "paragraphs": paras,
+        "en": ch.get("en") if isinstance(ch.get("en"), list) and len(ch.get("en") or []) == len(paras) else None,
         "status": chapter_status(ch, lang),
         "exam": book.get("exam", "cet4"),
         "lang": lang,
@@ -614,10 +1176,11 @@ def _download_wikisource(book_id: str, subs: list):
             with LOCK:
                 try:
                     book = get_book(book_id)
-                    if 0 <= i < len(book["chapters"]):
-                        book["chapters"][i]["paragraphs"] = paras
-                        book["chapters"][i]["title"] = sub["title"]
-                        save_book(book)
+                    if 0 <= i < len(book.get("chapters", [])):
+                        ch = get_chapter(book, i)
+                        ch["paragraphs"] = paras
+                        ch["title"] = sub["title"]
+                        save_chapter(book, i, ch)
                 except Exception:  # noqa: BLE001
                     pass
                 if job is not None:
@@ -627,7 +1190,7 @@ def _download_wikisource(book_id: str, subs: list):
         with LOCK:
             try:
                 book = get_book(book_id)
-                empty = sum(1 for c in book["chapters"] if not c.get("paragraphs"))
+                empty = sum(1 for c in book.get("chapters", []) if _entry_para_count(c) == 0)
             except Exception:  # noqa: BLE001
                 empty = 0
         if job is not None:
@@ -646,20 +1209,31 @@ def create_book(title: str, source_type: str, chapters: list, author: str = "", 
     """chapters: [{title, paragraphs}] -> 新建并保存一本书（调用方需持有 LOCK）。"""
     cfg = load_config()
     bid = "b" + uuid.uuid4().hex[:12]
+    book_lang_ = "en" if lang == "en" else "zh"
+    headers = []
+    bodies = []
+    os.makedirs(BOOKS_DIR, exist_ok=True)
+    for i, c in enumerate(chapters):
+        body = {
+            "index": i, "title": (c.get("title") or f"第{i + 1}章")[:80],
+            "paragraphs": c.get("paragraphs") or [], "en": None, "en_title": None,
+        }
+        bodies.append(body)
+        headers.append(_chapter_header(i, body, book_lang_))
+    _write_chunks(bid, bodies)
     book = {
         "id": bid, "title": (title or "未命名书籍").strip()[:80], "author": author or "",
-        "lang": "en" if lang == "en" else "zh",
+        "lang": book_lang_,
         "source_type": source_type,
         "exam": cfg.get("exam", "cet4"), "beyond_policy": "", "glossary": "", "service_id": "",
         "created_at": now(), "updated_at": now(),
         "last_chapter": 0, "last_scroll": 0.0, "last_read_at": 0,
-        "chapters": [{
-            "index": i, "title": (c.get("title") or f"第{i + 1}章")[:80],
-            "paragraphs": c["paragraphs"], "en": None, "en_title": None,
-        } for i, c in enumerate(chapters)],
+        "storage": BOOK_STORAGE_VERSION,
+        "chapters": headers,
     }
-    os.makedirs(BOOKS_DIR, exist_ok=True)
     BOOKS[bid] = book
+    BOOKS.move_to_end(bid)
+    _evict_books(bid)
     save_book(book)
     return book
 
@@ -747,7 +1321,7 @@ def find_beyond_words(text: str, exam: str, glossary: str = "") -> list:
     return out
 
 
-def clean_chapter(api_cfg, exam, book, ch, job):
+def clean_chapter(api_cfg, exam, book, ch, job, ch_idx=None):
     """把本章译文里的超纲词交给 AI 对照中文重写。返回 (changed, before, after, failed)。"""
     ch_title = ch.get("title", "")
     paras = ch.get("paragraphs") or []
@@ -812,7 +1386,10 @@ def clean_chapter(api_cfg, exam, book, ch, job):
             if len(new_words) < len(it["beyond"]):
                 with LOCK:
                     ch["en"][it["id"]] = new_en
-                    save_book(book)
+                    if ch_idx is None:
+                        save_book(book)
+                    else:
+                        save_chapter(book, ch_idx, ch)
                 changed += 1
             else:
                 failed += 1
@@ -908,21 +1485,31 @@ def run_job(book_id: str, chapter_idxs: list, force: bool, cleanup_only: bool = 
                 job["phase"] = "cleanup"
                 job["message"] = "准备清理超纲词…"
             else:
+                loaded = {}
+                touched = []
                 for idx in chapter_idxs:
-                    ch = book["chapters"][idx]
-                    if force or not isinstance(ch.get("en"), list) or len(ch["en"]) != len(ch["paragraphs"]):
-                        ch["en"] = [None] * len(ch["paragraphs"])
-                    if force:
+                    ch = get_chapter(book, idx)
+                    loaded[idx] = ch
+                    changed = False
+                    paras = ch.get("paragraphs") or []
+                    if force or not isinstance(ch.get("en"), list) or len(ch.get("en") or []) != len(paras):
+                        ch["en"] = [None] * len(paras)
+                        changed = True
+                    if force and ch.get("en_title") is not None:
                         ch["en_title"] = None
+                        changed = True
+                    if changed:
+                        touched.append((idx, ch))
                 plan = []
                 for idx in chapter_idxs:
-                    ch = book["chapters"][idx]
-                    need = [i for i, e in enumerate(ch["en"]) if e is None]
+                    ch = loaded[idx]
+                    need = [i for i, e in enumerate(ch.get("en") or []) if e is None]
                     if need:
-                        plan.append((idx, make_batches(need, ch["paragraphs"])))
+                        plan.append((idx, make_batches(need, ch.get("paragraphs") or [])))
                 job["total_batches"] = sum(len(b) for _, b in plan)
                 job["total_chapters"] = len(plan)
-                save_book(book)
+                if touched:
+                    save_chapters(book, touched)
 
         if not plan and not cleanup_only:
             job["status"] = "done"
@@ -933,8 +1520,8 @@ def run_job(book_id: str, chapter_idxs: list, force: bool, cleanup_only: bool = 
             if job.get("cancel"):
                 break
             with LOCK:
-                ch = book["chapters"][idx]
-                zh = list(ch["paragraphs"])
+                ch = get_chapter(book, idx)
+                zh = list(ch.get("paragraphs") or [])
                 ch_title = ch.get("title", "")
                 want_title = not ch.get("en_title")
                 if not isinstance(ch.get("en"), list) or len(ch["en"]) != len(zh):
@@ -963,7 +1550,7 @@ def run_job(book_id: str, chapter_idxs: list, force: bool, cleanup_only: bool = 
                         if res.get(i):
                             prev_tail = res[i][-500:]
                             break
-                    save_book(book)
+                    save_chapter(book, idx, ch)
             with LOCK:
                 st = chapter_status(ch, book_lang(book))
                 if st == "done":
@@ -985,11 +1572,11 @@ def run_job(book_id: str, chapter_idxs: list, force: bool, cleanup_only: bool = 
                 if book_lang(book) == "en":
                     continue
                 with LOCK:
-                    ch = book["chapters"][idx]
+                    ch = get_chapter(book, idx)
                     ch_title = ch.get("title", "")
                 job["current_chapter"] = idx
                 job["message"] = f"正在清理超纲词：{ch_title}"
-                changed, before, after, failed_c = clean_chapter(api_cfg, exam, book, ch, job)
+                changed, before, after, failed_c = clean_chapter(api_cfg, exam, book, ch, job, ch_idx=idx)
                 job["cleaned_paragraphs"] = int(job.get("cleaned_paragraphs") or 0) + changed
                 job["cleaned_before"] = int(job.get("cleaned_before") or 0) + before
                 job["cleaned_after"] = int(job.get("cleaned_after") or 0) + after
@@ -1209,18 +1796,27 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 book = get_book(m.group(1))
                 summary = book_summary(book)
+                lang_ = book_lang(book)
                 chapters = [{
                     "index": i,
                     "title": ch.get("title", ""),
                     "en_title": ch.get("en_title"),
-                    "status": chapter_status(ch),
-                    "para_count": len(ch.get("paragraphs", [])),
+                    "status": _entry_status(ch, lang_),
+                    "para_count": _entry_para_count(ch),
                 } for i, ch in enumerate(book.get("chapters", []))]
             return self.json_out({"book": summary, "chapters": chapters, "online_job": ONLINE_JOBS.get(m.group(1))})
 
         m = re.match(r"^/api/online/job/(b[0-9a-f]+)$", path)
         if m:
             return self.json_out({"job": ONLINE_JOBS.get(m.group(1))})
+
+        if path == "/api/job_status":
+            # 翻译轮询专用轻量接口：只返回当前任务状态，不读书库摘要/配置/生词本
+            with LOCK:
+                job = None
+                if ACTIVE_JOB.get("book_id"):
+                    job = JOBS.get(ACTIVE_JOB["book_id"])
+            return self.json_out({"active_job": job})
 
         if path == "/api/state":
             cfg = load_config()
@@ -1245,6 +1841,10 @@ class Handler(BaseHTTPRequestHandler):
                             summary = dict(ent["summary"])
                         else:
                             summary = _summary_for_index(get_book(bid))
+                            try:
+                                st = os.stat(_book_path(bid))
+                            except OSError:
+                                pass
                             idx_books[bid] = {
                                 "mtime_ns": st.st_mtime_ns,
                                 "size": st.st_size,
@@ -1270,7 +1870,7 @@ class Handler(BaseHTTPRequestHandler):
                 "books": books,
                 "vocab_count": len(vocab),
                 "active_job": job,
-                "dict_count": DICT.count() if DICT else 0,
+                "dict_count": DICT_COUNT if DICT else 0,
                 "data_dir": DATA_DIR,
                 "app_version": APP_VERSION,
             })
@@ -1375,8 +1975,7 @@ class Handler(BaseHTTPRequestHandler):
                 books = []
                 for bid in list_book_ids():
                     try:
-                        b = get_book(bid)
-                        books.append({"id": bid, "title": b.get("title", "")})
+                        books.append({"id": bid, "title": _book_title_fast(bid)})
                     except Exception:
                         continue
                 items = sorted(data["items"], key=lambda x: x.get("updated_at") or x.get("created_at") or 0, reverse=True)
@@ -1388,12 +1987,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 st = load_stats()
                 words = load_vocab()
-                known_books = {}
-                for bid_ in list_book_ids():
-                    try:
-                        known_books[bid_] = get_book(bid_).get("title", "")
-                    except Exception:  # noqa: BLE001
-                        pass
+                known_books = {bid_: _book_title_fast(bid_) for bid_ in list_book_ids()}
             vocab_map = {w.get("word"): w for w in words}
             lookups = st.get("lookups") or {}
 
@@ -1502,6 +2096,8 @@ class Handler(BaseHTTPRequestHandler):
                 return total, count
 
             books_bytes, books_files = dir_size(BOOKS_DIR)
+            chapters_bytes, _ = dir_size(CHAPTERS_DIR)
+            books_bytes += chapters_bytes
             vocab_bytes, _ = dir_size(VOCAB_PATH)
             stats_bytes, _ = dir_size(STATS_PATH)
             config_bytes, _ = dir_size(CONFIG_PATH)
@@ -1510,7 +2106,7 @@ class Handler(BaseHTTPRequestHandler):
                 "books_count": books_files, "books_bytes": books_bytes,
                 "vocab_bytes": vocab_bytes, "stats_bytes": stats_bytes, "config_bytes": config_bytes,
                 "dict_bytes": os.path.getsize(DICT_PATH) if os.path.exists(DICT_PATH) else 0,
-                "dict_count": DICT.count() if DICT else 0,
+                "dict_count": DICT_COUNT if DICT else 0,
             })
 
         return self.error("Not found", 404)
@@ -1733,56 +2329,20 @@ class Handler(BaseHTTPRequestHandler):
             if not terms:
                 return self.json_out({"query": q, "total": 0, "results": []})
             q_ascii = all(ord(c) < 128 for c in q)
-            results = []
-            total = 0
-
-            def add(item):
-                nonlocal total
-                total += 1
-                if len(results) < limit:
-                    results.append(item)
-
             with LOCK:
+                books = []
                 for bid in list_book_ids():
                     try:
-                        book = get_book(bid)
+                        books.append(get_book(bid))
                     except Exception:
                         continue
-                    b_title = book.get("title", "")
-                    b_l = b_title.lower()
-                    if all(t in b_l for t in terms):
-                        add({"book_id": bid, "book_title": b_title, "chapter_index": -1, "chapter_title": "",
-                             "para_index": -1, "field": "book", "snippet": b_title, "snippet_zh": ""})
-                    for ci, ch in enumerate(book.get("chapters", [])):
-                        c_title = ch.get("title", "")
-                        c_l = c_title.lower()
-                        if all(t in c_l for t in terms):
-                            add({"book_id": bid, "book_title": b_title, "chapter_index": ci, "chapter_title": c_title,
-                                 "para_index": -1, "field": "chapter", "snippet": c_title, "snippet_zh": ""})
-                        paras = ch.get("paragraphs") or []
-                        en_list = ch.get("en") if isinstance(ch.get("en"), list) else []
-                        per_book = 0
-                        for pi, zh in enumerate(paras):
-                            en = en_list[pi] if pi < len(en_list) and isinstance(en_list[pi], str) else ""
-                            zh_l = zh.lower()
-                            en_l = en.lower()
-                            zh_hit = all(t in zh_l for t in terms)
-                            en_hit = bool(en) and all(t in en_l for t in terms)
-                            if not (zh_hit or en_hit):
-                                continue
-                            total += 1
-                            if len(results) >= limit or per_book >= 12:
-                                continue
-                            per_book += 1
-                            prefer_en = en_hit and (not zh_hit or q_ascii)
-                            if prefer_en:
-                                results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
-                                                "chapter_title": c_title, "para_index": pi, "field": "en",
-                                                "snippet": _make_snippet(en, terms), "snippet_zh": zh[:90]})
-                            else:
-                                results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
-                                                "chapter_title": c_title, "para_index": pi, "field": "zh",
-                                                "snippet": _make_snippet(zh, terms), "snippet_zh": ""})
+                try:
+                    _sync_search_index(books)
+                    hits = _search_hits_db(_search_conn(), terms)
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+                    hits = _search_hits_scan(books, terms)
+                total, results = _search_build_results(books, terms, limit, q_ascii, hits)
             return self.json_out({"query": q, "total": total, "results": results})
 
         if path == "/api/import_url":
@@ -1967,15 +2527,15 @@ class Handler(BaseHTTPRequestHandler):
                     t = _norm_title(ch.get("title", ""))
                     if t:
                         ex_titles.add(t)
-                    ps = ch.get("paragraphs") or []
-                    if ps:
-                        ex_firsts.add(_norm_para(ps[0]))
+                    first_ex = _entry_first_key(ch)
+                    if first_ex:
+                        ex_firsts.add(first_ex)
                 added, skipped, added_titles = 0, 0, []
                 for c in incoming:
                     title = (c.get("title") or "").strip()[:80]
                     paras = c["paragraphs"]
                     norm_t = _norm_title(title)
-                    first = _norm_para(paras[0]) if paras else ""
+                    first = _para_key(paras)
                     auto_title = bool(re.match(r"^第\d+节$", title))
                     dup = bool(first and first in ex_firsts)
                     if not dup and not auto_title and norm_t and norm_t in ex_titles:
@@ -1983,9 +2543,7 @@ class Handler(BaseHTTPRequestHandler):
                     if dup:
                         skipped += 1
                         continue
-                    idx = len(chapters)
-                    chapters.append({"index": idx, "title": title or f"第{idx + 1}章",
-                                     "paragraphs": paras, "en": None, "en_title": None})
+                    idx = _append_chapter(book, {"title": title or f"第{len(chapters) + 1}章", "paragraphs": paras})
                     if norm_t:
                         ex_titles.add(norm_t)
                     if first:
@@ -2014,6 +2572,8 @@ class Handler(BaseHTTPRequestHandler):
                 except FileNotFoundError:
                     pass
                 remove_cover_files(bid)
+                _clear_chunk_cache(bid)
+                shutil.rmtree(_chapter_dir(bid), ignore_errors=True)
                 prog = _load_progress()
                 if prog.pop(bid, None) is not None:
                     _save_progress()
@@ -2033,14 +2593,14 @@ class Handler(BaseHTTPRequestHandler):
                 n = len(chapters)
                 mode = body.get("mode") or "list"
                 cleanup_only = (mode == "cleanup")
+                lang_ = book_lang(book)
                 if cleanup_only:
                     if body.get("chapters"):
                         idxs = [int(i) for i in (body.get("chapters") or [])]
                     else:
-                        idxs = [i for i, c in enumerate(chapters) if chapter_status(c, book_lang(book)) in ("done", "partial")]
+                        idxs = [i for i, c in enumerate(chapters) if _entry_status(c, lang_) in ("done", "partial")]
                 elif mode == "remaining":
-                    lang_ = book_lang(book)
-                    idxs = [i for i, c in enumerate(chapters) if chapter_status(c, lang_) != "done"]
+                    idxs = [i for i, c in enumerate(chapters) if _entry_status(c, lang_) != "done"]
                 elif mode == "all":
                     idxs = list(range(n))
                 elif mode == "from":
@@ -2339,7 +2899,7 @@ def pick_port(preferred: int) -> int:
 
 
 def main():
-    global DICT
+    global DICT, DICT_COUNT
     args = sys.argv[1:]
     port = 8765
     for i, a in enumerate(args):
@@ -2354,6 +2914,10 @@ def main():
     if not os.path.exists(CONFIG_PATH):
         save_config(copy.deepcopy(DEFAULT_CONFIG))
     DICT = dict_service.Dictionary(DICT_PATH)
+    try:
+        DICT_COUNT = DICT.count()
+    except Exception:  # noqa: BLE001
+        DICT_COUNT = 0
     port = pick_port(port)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
