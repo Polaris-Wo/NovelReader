@@ -259,14 +259,17 @@ function updateBadges() {
 }
 
 async function refreshState() {
-  const st = await api('/api/state');
+  // 两个接口并行请求（原来串行：先等 /api/state 再发 /api/vocab）
+  const stP = api('/api/state');
+  let v = null;
+  try { v = await api('/api/vocab'); } catch (e) { /* ignore */ }
+  const st = await stP;
   S.state = st;
-  try {
-    const v = await api('/api/vocab');
+  if (v) {
     S.vocabWords = v.words || [];
     S.vocabMap = {};
     S.vocabWords.forEach((w) => { S.vocabMap[w.word] = w; });
-  } catch (e) { /* ignore */ }
+  }
   updateBadges();
 }
 
@@ -528,6 +531,82 @@ function openAppendModal(bookId) {
   ta.focus();
 }
 
+function openReimportModal(bookId) {
+  const b = ((S.state && S.state.books) || []).find((x) => x.id === bookId);
+  if (!b) return;
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h3>重新导入正文 · 《${esc(b.title)}》</h3><button class="icon-btn" id="ri-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <p class="hint" style="margin-top:0">当前共 <b>${b.chapter_count}</b> 章（已译 <b>${b.translated_count}</b> 章）。选择这本书的<b>完整原文件</b>（或粘贴完整正文），会按「第X章」重新分章并整本替换章节：内容一致的章节会保留译文，读书笔记 / 阅读进度 / 生词本会按章节自动对应，书名 / 封面 / 考纲 / 术语表等设置不变。</p>
+        <label class="field"><span>粘贴完整正文 <span class="sub" id="ri-count">0 字</span></span>
+          <textarea id="ri-text" class="paste-area" style="min-height:170px" placeholder="把整本书的正文粘贴到这里（含「第X章 …」标题会自动分章）"></textarea>
+        </label>
+        <div class="row">
+          <button class="btn" id="ri-pick">${ic('folder')} 或者选择文件（.txt / .md / .epub）</button>
+          <span class="hint" id="ri-files" style="margin:0"></span>
+          <input type="file" id="ri-file-input" multiple accept=".txt,.md,.markdown,.epub" hidden>
+        </div>
+        <div class="row"><span id="ri-status" class="status-text"></span></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="ri-cancel">取消</button>
+        <button class="btn primary" id="ri-submit">${ic('upload')} 解析并替换正文</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#ri-close').onclick = close;
+  $('#ri-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  const ta = $('#ri-text');
+  ta.addEventListener('input', () => { $('#ri-count').textContent = `${ta.value.replace(/\s/g, '').length} 字`; });
+  let pickedFiles = [];
+  const fi = $('#ri-file-input');
+  $('#ri-pick').onclick = () => fi.click();
+  fi.onchange = () => {
+    pickedFiles = Array.from(fi.files || []);
+    $('#ri-files').textContent = pickedFiles.length ? `已选 ${pickedFiles.length} 个文件：${pickedFiles.map((f) => f.name).join('、').slice(0, 56)}` : '';
+    fi.value = '';
+  };
+  $('#ri-submit').onclick = async () => {
+    const status = $('#ri-status');
+    const text = ta.value.trim();
+    if (!text && !pickedFiles.length) { status.textContent = '请粘贴完整正文，或选择文件'; status.className = 'status-text err'; return; }
+    if (!confirm(`将用新解析出的章节整本替换《${b.title}》现有的 ${b.chapter_count} 章正文。\n\n正文一致的章节会保留译文，笔记 / 进度 / 生词本会按章节自动对应；但章节列表会按新内容重建。确定继续吗？`)) return;
+    $('#ri-submit').disabled = true;
+    status.textContent = '正在解析并重新导入…';
+    status.className = 'status-text';
+    try {
+      const payload = {};
+      if (text) payload.text = text;
+      if (pickedFiles.length) {
+        const files = [];
+        for (const f of pickedFiles) files.push({ name: f.name, path: f.webkitRelativePath || '', data_b64: abToB64(await f.arrayBuffer()) });
+        payload.files = files;
+      }
+      const res = await api(`/api/book/${bookId}/reimport`, payload);
+      close();
+      await refreshState();
+      if (R.bookId === bookId && S.view === 'reader') {
+        R.meta = null;
+        R.chapter = null;
+        await showReader(bookId, res.last_chapter || 0);
+      } else {
+        R.meta = null;
+        if (S.view === 'library') renderBooksGrid(); else if (S.view === 'home') renderHome();
+      }
+      toast(`已重新导入 ${res.chapter_count} 章${res.kept_translated ? `（保留 ${res.kept_translated} 章译文）` : ''}${res.notes_moved ? `，${res.notes_moved} 条笔记已对应到新章节` : ''}`, 'success');
+    } catch (e) {
+      status.textContent = '✗ ' + e.message;
+      status.className = 'status-text err';
+      $('#ri-submit').disabled = false;
+    }
+  };
+  ta.focus();
+}
+
 function openManageModal(bookId) {
   const b = ((S.state && S.state.books) || []).find((x) => x.id === bookId);
   if (!b) return;
@@ -605,6 +684,249 @@ function openManageModal(bookId) {
   }
 }
 
+let bookSearchTimer = null;
+
+// ----- 书签 -----
+function bookmarkHerePos() {
+  let para = 0;
+  const sc = $('#reader-scroll');
+  const paras = $$('#chapter .para');
+  if (sc && paras.length) {
+    const line = sc.getBoundingClientRect().top + 96;
+    for (const el of paras) {
+      if (el.getBoundingClientRect().top <= line) para = +el.dataset.i;
+      else break;
+    }
+  }
+  return { chapter: Math.max(0, R.idx || 0), para };
+}
+
+function updateBookmarkBtn() {
+  const btn = $('#btn-bookmark');
+  if (!btn) return;
+  const n = ((R.meta && R.meta.bookmarks) || []).length;
+  btn.title = n ? `书签（${n}）· 点击查看，Ctrl+B 添加当前位置书签` : '书签：暂无 · Ctrl+B 添加当前位置书签';
+  btn.classList.toggle('has-bm', n > 0);
+}
+
+async function addBookmarkHere() {
+  if (!R.meta || !R.bookId) return;
+  const pos = bookmarkHerePos();
+  try {
+    const res = await api(`/api/book/${R.bookId}/bookmark`, pos);
+    R.meta.bookmarks = res.bookmarks || [];
+    updateBookmarkBtn();
+    toast(res.exists ? '当前位置已经有书签了' : `已添加书签：第 ${pos.chapter + 1} 章`, res.exists ? '' : 'success');
+    return res;
+  } catch (e) {
+    toast(e.message, 'error');
+    return null;
+  }
+}
+
+function jumpToBookmark(b) {
+  const ch = Math.max(0, b.chapter || 0);
+  const para = Math.max(0, b.para || 0);
+  if (R.idx === ch) {
+    const el = document.querySelector(`.para[data-i="${para}"]`);
+    if (el) {
+      el.scrollIntoView({ block: 'center' });
+      el.classList.add('para-flash');
+      setTimeout(() => el.classList.remove('para-flash'), 2600);
+    }
+    return;
+  }
+  S.pendingJump = { bookId: R.bookId, chapter: ch, para };
+  const target = `#/book/${R.bookId}/${ch}`;
+  if (location.hash === target) route(); else location.hash = target;
+}
+
+function openBookmarksModal() {
+  if (!R.meta || !R.bookId) return;
+  const bookmarks = ((R.meta.bookmarks) || []).slice().sort((a, b) => (a.chapter - b.chapter) || (a.para - b.para));
+  const rows = bookmarks.map((b, i) => `<div class="bm-row">
+      <button class="bm-jump" data-bmj="${i}">
+        <span class="bm-ch">第 ${b.chapter + 1} 章 · ${esc(b.title || '')}</span>
+        <span class="bm-sn">${esc((b.snippet || '').replace(/\s+/g, ' ').slice(0, 54))}</span>
+      </button>
+      <button class="icon-btn bm-del" data-bmd="${escAttr(b.id)}" title="删除书签">${ic('trash')}</button>
+    </div>`).join('');
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>书签 · 《${esc(R.meta.book.title)}》</h3><button class="icon-btn" id="bm-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn small primary" id="bm-add">${ic('bookmark')} 给当前阅读位置加书签</button>
+          <span class="hint" style="margin:0">也可以按 Ctrl+B 快速添加</span>
+        </div>
+        <div class="bm-list" style="max-height:46vh;overflow:auto">${bookmarks.length ? rows : '<div class="hint">还没有书签。读到想回看的地方，点上面按钮或按 Ctrl+B 记一下。</div>'}</div>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#bm-close').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  $('#bm-add').onclick = async () => {
+    const ok = await addBookmarkHere();
+    close();
+    if (ok) openBookmarksModal();
+  };
+  $('.bm-list').addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-bmd]');
+    if (del) {
+      try {
+        const res = await api(`/api/book/${R.bookId}/bookmark`, { action: 'delete', id: del.dataset.bmd });
+        R.meta.bookmarks = res.bookmarks || [];
+        updateBookmarkBtn();
+        close();
+        openBookmarksModal();
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const jmp = e.target.closest('[data-bmj]');
+    if (jmp) {
+      const b = bookmarks[+jmp.dataset.bmj];
+      if (!b) return;
+      close();
+      jumpToBookmark(b);
+    }
+  });
+}
+
+// ----- 失败段落汇总 -----
+async function openFailedModal() {
+  if (!R.meta || !R.bookId) return;
+  const bookId = R.bookId;
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal">
+      <div class="modal-head"><h3>失败段落 · 《${esc(R.meta.book.title)}》</h3><button class="icon-btn" id="fm-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body" id="fm-body"><div class="search-loading"><span class="spinner tiny"></span> 正在统计失败段落…</div></div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="fm-cancel">关闭</button>
+        <button class="btn primary" id="fm-retry" disabled>重试全部失败段落</button>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#fm-close').onclick = close;
+  $('#fm-cancel').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  const body = $('#fm-body');
+  let info = null;
+  try { info = await api(`/api/book/${bookId}/failed`); } catch (e) {
+    if ($('#fm-body')) body.innerHTML = `<div class="empty">统计失败：${esc(e.message)}</div>`;
+    return;
+  }
+  if (!$('#fm-body')) return;
+  if (!info.count) {
+    body.innerHTML = '<div class="empty">没有失败段落了，所有章节都翻译完整。<br><span class="muted" style="font-size:12.5px">之前失败的段落已重新翻译成功。</span></div>';
+    return;
+  }
+  body.innerHTML = `
+    <p class="hint" style="margin-top:0">共 <b>${info.count}</b> 章有 <b>${info.failed_paragraphs}</b> 个失败段落（AI 没返回或内容不可用的段落）。重试只重新翻译这些缺的段落，已翻好的段落不会重复扣费。</p>
+    <div class="bm-list" style="max-height:42vh;overflow:auto">${info.chapters.map((c, i) => `<button class="fm-row" data-fmj="${i}">
+      <span class="fm-ch">第 ${c.index + 1} 章 · ${esc(c.title)}</span>
+      <span class="fm-bad">缺 ${c.failed} / ${c.total} 段</span>
+    </button>`).join('')}</div>`;
+  const retry = $('#fm-retry');
+  retry.disabled = false;
+  retry.textContent = `重试失败段落（${info.count} 章）`;
+  retry.onclick = () => {
+    close();
+    startTranslate(bookId, { mode: 'failed' });
+  };
+  $('.bm-list', body).addEventListener('click', (e) => {
+    const row = e.target.closest('[data-fmj]');
+    if (!row) return;
+    const c = info.chapters[+row.dataset.fmj];
+    if (!c) return;
+    close();
+    if (R.idx === c.index) { toast(`当前就在第 ${c.index + 1} 章`); return; }
+    const target = `#/book/${bookId}/${c.index}`;
+    if (location.hash === target) route(); else location.hash = target;
+  });
+}
+
+function openBookSearchModal() {
+  if (!R.meta || !R.bookId) return;
+  const title = (R.meta.book && R.meta.book.title) || '';
+  $('#modal-root').innerHTML = `
+  <div class="modal-mask" id="modal-mask">
+    <div class="modal modal-wide">
+      <div class="modal-head"><h3>在《${esc(title)}》内搜索</h3><button class="icon-btn" id="bs-close" title="关闭">${ic('x')}</button></div>
+      <div class="modal-body">
+        <label class="field"><span>关键词 <span class="sub">搜本书的书名 / 章节标题 / 中文原文 / 英文译文；空格分隔多个词 = 同时出现</span></span>
+          <input id="bs-q" type="text" placeholder="输入关键词，回车搜索" autocomplete="off" spellcheck="false"></label>
+        <div id="bs-res" style="max-height:46vh;overflow:auto"><div class="hint">输入关键词开始搜索</div></div>
+      </div>
+    </div>
+  </div>`;
+  const close = () => { $('#modal-root').innerHTML = ''; };
+  $('#bs-close').onclick = close;
+  $('#modal-mask').addEventListener('mousedown', (e) => { if (e.target.id === 'modal-mask') close(); });
+  const input = $('#bs-q');
+  const resEl = $('#bs-res');
+  let seq = 0;
+  const jump = (r) => {
+    close();
+    const ch = r.chapter_index >= 0 ? r.chapter_index : 0;
+    const para = Math.max(0, r.para_index || 0);
+    if (R.bookId === r.book_id && R.idx === ch) {
+      const el = document.querySelector(`.para[data-i="${para}"]`);
+      if (el) {
+        el.scrollIntoView({ block: 'center' });
+        el.classList.add('para-flash');
+        setTimeout(() => el.classList.remove('para-flash'), 2600);
+      }
+      return;
+    }
+    S.pendingJump = { bookId: r.book_id, chapter: ch, para };
+    const target = `#/book/${r.book_id}/${ch}`;
+    if (location.hash === target) route(); else location.hash = target;
+  };
+  const run = async () => {
+    const q = input.value.trim();
+    if (!q) { resEl.innerHTML = '<div class="hint">输入关键词开始搜索</div>'; return; }
+    const my = ++seq;
+    resEl.innerHTML = '<div class="search-loading"><span class="spinner tiny"></span> 正在本书内搜索…</div>';
+    try {
+      const res = await api('/api/search', { query: q, limit: 80, book_id: R.bookId });
+      if (my !== seq) return;
+      const list = res.results || [];
+      if (!list.length) {
+        resEl.innerHTML = `<div class="empty">本书里没有找到「${esc(q)}」<br><span class="muted" style="font-size:12.5px">可以试试更短的关键词</span></div>`;
+        return;
+      }
+      const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const fieldName = { en: '英文译文', zh: '中文原文', chapter: '章节标题', book: '书名' };
+      S.bookSearchResults = list;
+      resEl.innerHTML = `<div class="search-meta">找到 <b>${res.total}</b> 处${res.total > list.length ? `，显示前 ${list.length} 处` : ''}<span class="muted"> · 点结果跳到对应段落</span></div>
+      <div class="search-list">${list.map((r, i) => `<button class="search-item" data-bsi="${i}">
+          <div class="si-head">
+            ${r.chapter_index >= 0 ? `<span class="si-ch">第 ${r.chapter_index + 1} 章 · ${esc(r.chapter_title)}</span>` : `<span class="si-book">${esc(r.book_title)}</span>`}
+            <span class="si-field ${r.field}">${fieldName[r.field] || ''}</span>
+          </div>
+          <div class="si-snippet">${highlightTerms(r.snippet || '', terms)}</div>
+          ${r.snippet_zh && r.field === 'en' ? `<div class="si-snippet zh">${esc(r.snippet_zh)}</div>` : ''}
+        </button>`).join('')}</div>`;
+    } catch (e) {
+      if (my !== seq) return;
+      resEl.innerHTML = `<div class="empty">搜索失败：${esc(e.message)}</div>`;
+    }
+  };
+  input.addEventListener('input', () => { clearTimeout(bookSearchTimer); bookSearchTimer = setTimeout(run, 280); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(bookSearchTimer); run(); } });
+  resEl.addEventListener('click', (e) => {
+    const it = e.target.closest('[data-bsi]');
+    if (!it) return;
+    const r = (S.bookSearchResults || [])[+it.dataset.bsi];
+    if (r) jump(r);
+  });
+  input.focus();
+}
+
 function openBookInfoModal(bookId) {
   const b = ((S.state && S.state.books) || []).find((x) => x.id === bookId);
   if (!b) return;
@@ -631,6 +953,9 @@ function openBookInfoModal(bookId) {
         </div>
         <label class="field"><span>书名</span><input id="bi-title" type="text" value="${escAttr(b.title)}"></label>
         <label class="field"><span>作者 <span class="sub">可选</span></span><input id="bi-author" type="text" value="${escAttr(b.author || '')}" placeholder="例如：鲁迅"></label>
+        <div class="field"><span>正文 <span class="sub">用完整的原文件重新解析章节（例如补回追更漏掉 / 顺序不对的章节）：不删书，内容一致的章节保留已译译文，读书笔记、进度、生词本自动对应过去</span></span>
+          <div class="row"><button class="btn small" id="bi-reimport">${ic('upload')} 重新导入正文…</button></div>
+        </div>
         <p class="hint">翻译相关的设置（考纲、模型服务、术语表、超纲词）在「翻译设置」里修改。</p>
       </div>
       <div class="modal-foot">
@@ -648,6 +973,7 @@ function openBookInfoModal(bookId) {
   const nameEl = $('#bi-cover-name');
   const clearBtn = $('#bi-clear');
   $('#bi-pick').onclick = () => fi.click();
+  $('#bi-reimport').onclick = () => openReimportModal(bookId);
   clearBtn.onclick = () => {
     picked = null;
     clearCover = true;
@@ -984,6 +1310,8 @@ async function startTranslate(bookId, payload) {
     const res = await api(`/api/book/${bookId}/translate`, payload);
     if (R.bookId === bookId) R.prefetch = null;
     S.trackingBookId = bookId;
+    S.readerJobSig = '';
+    S.readerJobOnThis = false;
     showJobChip(res.job);
     startPolling();
     setTimeout(jobTick, 400);
@@ -1029,6 +1357,8 @@ async function jobTick() {
           R.meta = await api(`/api/book/${tid}`);
           R.chapter = await api(`/api/book/${tid}/chapter/${R.idx}`);
         } catch (e) { /* ignore */ }
+        S.readerJobSig = '';
+        S.readerJobOnThis = false;
         renderReader();
         prefetchNextChapter(tid, R.idx, (R.meta.chapters || []).length);
       }
@@ -1049,20 +1379,35 @@ function prefetchNextChapter(bookId, idx, total) {
 
 async function refreshReaderDuringJob(job) {
   if (!R.meta || !R.bookId) return;
+  // 1.2s 一次轮询：只有当前这章在翻译/清理、或刚翻完时才拉章节；
+  // 只有任务进度（当前章 / 已完成章数 / 阶段）变了才拉目录并重绘目录，
+  // 免得 3000 章的书每拍都传整本书 meta + 全量重绘 TOC。
+  const curIdx = job.chapter_progress ? job.chapter_progress.index : job.current_chapter;
+  const onThis = curIdx === R.idx || (job.phase === 'cleanup' && job.current_chapter === R.idx);
+  const sig = `${job.phase || ''}|${curIdx}|${job.completed_chapters || 0}`;
+  const prevSig = S.readerJobSig || '';
+  const wasOnThis = !!S.readerJobOnThis;
+  const needCh = onThis || wasOnThis;
+  // 只有进度签名（当前章 / 已完成章数 / 阶段）变了才拉整书 meta 和重绘目录；
+  // 当前章正在逐批翻译时每拍只拉这一章正文，不再重复拉 250KB 的整书 meta
+  const needMeta = sig !== prevSig;
+  if (!needCh && !needMeta) return;
   R.prefetch = null;   // 章节内容可能变化，作废下一章预加载
   try {
     const [ch, meta] = await Promise.all([
-      api(`/api/book/${R.bookId}/chapter/${R.idx}`),
-      api(`/api/book/${R.bookId}`),
+      needCh ? api(`/api/book/${R.bookId}/chapter/${R.idx}`) : Promise.resolve(null),
+      needMeta ? api(`/api/book/${R.bookId}`) : Promise.resolve(null),
     ]);
-    const changed = !R.chapter || JSON.stringify(ch.en) !== JSON.stringify(R.chapter.en)
-      || ch.en_title !== R.chapter.en_title || ch.status !== R.chapter.status;
-    R.meta = meta;
-    if (changed) R.chapter = ch;
-    const onThis = (job.chapter_progress && job.chapter_progress.index === R.idx)
-      || (job.phase === 'cleanup' && job.current_chapter === R.idx);
-    if (changed || onThis) await renderChapterArea(true);
-    renderToc();
+    S.readerJobSig = sig;
+    S.readerJobOnThis = onThis;
+    if (meta) R.meta = meta;
+    if (ch) {
+      const changed = !R.chapter || JSON.stringify(ch.en) !== JSON.stringify(R.chapter.en)
+        || ch.en_title !== R.chapter.en_title || ch.status !== R.chapter.status;
+      if (changed) R.chapter = ch;
+      if (changed || onThis) await renderChapterArea(true);
+    }
+    if (needMeta) renderToc();
   } catch (e) { /* ignore */ }
 }
 
@@ -1070,6 +1415,8 @@ async function refreshReaderDuringJob(job) {
 async function showReader(bookId, idx) {
   const wasSameBook = S.view === 'reader' && R.bookId === bookId && !!R.chapter;
   S.view = 'reader';
+  S.readerJobSig = '';
+  S.readerJobOnThis = false;
   updateNav();
   hidePopup();
   hideChip();
@@ -1163,6 +1510,8 @@ function renderReaderShell() {
         <div class="tb-left">
           <button class="icon-btn" id="btn-toc" title="显示 / 隐藏目录">${ic('list')}</button>
           <a class="btn ghost small" href="#/library" id="reader-back">${ic('chevL')} 书库</a>
+          <button class="icon-btn" id="btn-book-search" title="在本书内搜索（Ctrl+F）">${ic('search')}</button>
+          <button class="icon-btn" id="btn-bookmark" title="书签（Ctrl+B 添加当前位置书签）">${ic('bookmark')}</button>
           <span class="tb-book" id="tb-book"></span>
         </div>
         <div class="tb-center">
@@ -1200,6 +1549,10 @@ function renderReaderShell() {
     const t = $('#toc');
     if (t) t.classList.toggle('collapsed', !S.prefs.tocOpen);
   };
+  const bookSearchBtn = $('#btn-book-search');
+  if (bookSearchBtn) bookSearchBtn.onclick = () => openBookSearchModal();
+  const bookmarkBtn = $('#btn-bookmark');
+  if (bookmarkBtn) bookmarkBtn.onclick = () => openBookmarksModal();
   const tocFilter = $('#toc-filter');
   if (tocFilter) {
     tocFilter.value = R.tocQuery || '';
@@ -1207,6 +1560,13 @@ function renderReaderShell() {
       R.tocQuery = tocFilter.value;
       renderToc();
     });
+  }
+  const tocListEl = $('#toc-list');
+  if (tocListEl) {
+    tocListEl.addEventListener('scroll', () => {
+      if (tocScrollRaf) return;
+      tocScrollRaf = requestAnimationFrame(() => { tocScrollRaf = null; renderTocWindow(false); });
+    }, { passive: true });
   }
   const aaBtn = $('#btn-aa');
   if (aaBtn) aaBtn.onclick = (e) => {
@@ -1438,6 +1798,7 @@ async function renderReader(keepScroll = true) {
   const toc = $('#toc');
   if (toc) toc.classList.toggle('collapsed', !S.prefs.tocOpen);
   renderToc();
+  updateBookmarkBtn();
   renderChapterNav();
   await renderChapterArea(keepScroll);
 }
@@ -1446,18 +1807,91 @@ function isOrigBook() {
   return !!(R.meta && R.meta.book && R.meta.book.lang === 'en');
 }
 
+const TOC_ROW_H = 38;       // 目录行高：.toc-item 36px + 2px 间距
+const TOC_OVERSCAN = 6;     // 可视区上下各多渲染几行
+let tocScrollRaf = null;
+
+function tocItemHtml(c, pos, ctx) {
+  const running = ctx.job && ctx.curJobCh === c.index;
+  let dotCls, st;
+  if (ctx.orig) {
+    const hasText = (c.para_count || 0) > 0;
+    dotCls = hasText ? 'done' : (ctx.ojob && ctx.ojob.status === 'running' ? 'running' : 'none');
+    st = hasText ? '' : (ctx.ojob && ctx.ojob.status === 'running' ? '下载中' : '空');
+  } else {
+    dotCls = running ? 'running' : c.status;
+    st = running ? '翻译中' : c.status === 'done' ? '' : c.status === 'partial' ? '部分' : '未译';
+  }
+  return `<button class="toc-item ${c.index === R.idx ? 'active' : ''}" data-ch="${c.index}" style="top:${pos * TOC_ROW_H}px">
+    <span class="dot ${dotCls}"></span>
+    <span class="toc-name" title="${escAttr(c.title)}">${c.index + 1}. ${esc(c.title)}</span>
+    <span class="toc-st">${st}</span>
+  </button>`;
+}
+
+// 目录虚拟滚动：只渲染可视区附近的几十条，几千章的书也不会一次生成几千个 DOM 节点
+function renderTocWindow(force, scrollTopOverride) {
+  const list = $('#toc-list');
+  const shown = R._tocShown;
+  if (!list || !shown) return;
+  const total = shown.length;
+  if (!total) {
+    if (R._tocWin !== 'empty') {
+      list.innerHTML = `<div class="toc-empty">没有匹配「${esc(R.tocQuery || '')}」的章节</div>`;
+      R._tocWin = 'empty';
+    }
+    return;
+  }
+  const vh = list.clientHeight || 600;
+  const st = scrollTopOverride != null ? scrollTopOverride : list.scrollTop;
+  const first = Math.max(0, Math.floor(st / TOC_ROW_H) - TOC_OVERSCAN);
+  const last = Math.min(total, Math.ceil((st + vh) / TOC_ROW_H) + TOC_OVERSCAN);
+  const winKey = `${R._tocSig || ''}\x01${first}\x01${last}\x01${R.idx}`;
+  if (!force && R._tocWin === winKey) return;
+  R._tocWin = winKey;
+  const ctx = R._tocCtx || {};
+  let html = `<div class="toc-spacer" style="height:${total * TOC_ROW_H}px">`;
+  for (let i = first; i < last; i++) html += tocItemHtml(shown[i], i, ctx);
+  html += '</div>';
+  list.innerHTML = html;
+  if (scrollTopOverride != null) list.scrollTop = scrollTopOverride;
+}
+
+function updateTocActive() {
+  const list = $('#toc-list');
+  const shown = R._tocShown || [];
+  if (!list) return;
+  const pos = shown.findIndex((c) => c.index === R.idx);
+  if (pos < 0) {
+    list.querySelectorAll('.toc-item.active').forEach((el) => el.classList.remove('active'));
+    return;
+  }
+  const vh = list.clientHeight || 600;
+  const top = pos * TOC_ROW_H;
+  if (top < list.scrollTop || top + TOC_ROW_H > list.scrollTop + vh) {
+    // 当前章不在可视区：滚过去（scroll 事件会重绘窗口并带上 active 类）
+    list.scrollTop = Math.max(0, top - Math.max(0, (vh - TOC_ROW_H) / 2));
+    return;
+  }
+  list.querySelectorAll('.toc-item.active').forEach((el) => el.classList.remove('active'));
+  const cur = list.querySelector(`.toc-item[data-ch="${R.idx}"]`);
+  if (cur) cur.classList.add('active');
+}
+
 function renderToc() {
   const list = $('#toc-list');
   if (!list || !R.meta) return;
   const chapters = R.meta.chapters || [];
   const orig = isOrigBook();
-  const done = chapters.filter((c) => c.status === 'done').length;
+  let done = 0, partial = 0;
+  for (const c of chapters) { if (c.status === 'done') done++; else if (c.status === 'partial') partial++; }
   const prog = $('.toc-progress');
   if (prog) {
     if (orig) {
       prog.textContent = `英文原版 · 共 ${chapters.length} 章`;
     } else {
-      prog.innerHTML = `已译 <b id="toc-done">${done}</b> / <span id="toc-total">${chapters.length}</span> 章`;
+      prog.innerHTML = `已译 <b id="toc-done">${done}</b> / <span id="toc-total">${chapters.length}</span> 章`
+        + (partial ? ` · <button class="link-btn" data-act="failed-chapters" title="查看失败段落并重试">${partial} 章有失败段落</button>` : '');
     }
   }
   const trAll = $('#toc-tr-all');
@@ -1469,26 +1903,23 @@ function renderToc() {
   const tf = $('#toc-filter');
   if (tf) tf.placeholder = `筛选章节标题（共 ${chapters.length} 章）`;
   const shown = q ? chapters.filter((c) => String(c.title || '').toLowerCase().includes(q)) : chapters;
-  list.innerHTML = shown.length ? shown.map((c) => {
-    const running = job && curJobCh === c.index;
-    let dotCls;
-    let st;
-    if (orig) {
-      const hasText = (c.para_count || 0) > 0;
-      dotCls = hasText ? 'done' : (ojob && ojob.status === 'running' ? 'running' : 'none');
-      st = hasText ? '' : (ojob && ojob.status === 'running' ? '下载中' : '空');
-    } else {
-      dotCls = running ? 'running' : c.status;
-      st = running ? '翻译中' : c.status === 'done' ? '' : c.status === 'partial' ? '部分' : '未译';
-    }
-    return `<button class="toc-item ${c.index === R.idx ? 'active' : ''}" data-ch="${c.index}">
-      <span class="dot ${dotCls}"></span>
-      <span class="toc-name" title="${escAttr(c.title)}">${c.index + 1}. ${esc(c.title)}</span>
-      <span class="toc-st">${st}</span>
-    </button>`;
-  }).join('') : `<div class="toc-empty">没有匹配「${esc(R.tocQuery || '')}」的章节</div>`;
-  const active = $('#toc-list .toc-item.active');
-  if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+  R._tocShown = shown;
+  R._tocCtx = { job, curJobCh, orig, ojob };
+  // 章节导航时只改高亮项，不重建整个目录；只有状态/筛选/运行中章节等变了才重建
+  const sig = [R.bookId, chapters.length, done, q, orig ? 'o' : 'n',
+    job ? (curJobCh == null ? '' : curJobCh) : '', ojob ? ojob.status : '',
+    chapters.map((c) => c.status).join(',')].join('\x01');
+  if (R._tocSig === sig && list.firstElementChild) {
+    updateTocActive();
+    return;
+  }
+  R._tocSig = sig;
+  R._tocWin = '';
+  // 重建：把当前章滚到可视区中间
+  const pos = shown.findIndex((c) => c.index === R.idx);
+  const vh = list.clientHeight || 600;
+  const target = pos > 0 ? Math.max(0, pos * TOC_ROW_H - Math.max(0, (vh - TOC_ROW_H) / 2)) : 0;
+  renderTocWindow(true, target);
 }
 
 // ----- 公版书库：后台下载章节时的进度卡片与轮询 -----
@@ -1771,14 +2202,23 @@ function applyScroll(area, sc, keepScroll, prevRatio) {
 }
 
 // ----- 英文分词渲染 -----
+function isSentenceStart(text, pos) {
+  // text[pos] 是否处于句首：前面是空白或句末标点（可带引号/括号）。
+  // 逐字符往回扫，避免每个词都 text.slice(0, pos)（长段落 O(n²)）。
+  let j = pos - 1;
+  while (j >= 0 && /\s/.test(text[j])) j--;
+  if (j < 0) return true;
+  while (j >= 0 && `"”’')]`.includes(text[j])) j--;
+  return j >= 0 && '.!?…'.includes(text[j]);
+}
+
 function tokenizeEn(text) {
   const re = /[A-Za-z]+(?:['’\-][A-Za-z]+)*/g;
   const out = [];
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push({ t: 'raw', s: text.slice(last, m.index) });
-    const before = text.slice(0, m.index).trimEnd();
-    const atStart = before === '' || /[.!?…]["”’')\]]*$/.test(before);
+    const atStart = isSentenceStart(text, m.index);
     out.push({ t: 'w', s: m[0], start: m.index, atStart });
     last = m.index + m[0].length;
   }
@@ -4042,6 +4482,10 @@ document.addEventListener('click', async (e) => {
       if (isOrigBook()) { toast('英文原版书不需要翻译，直接点词精读即可'); break; }
       openTranslatePicker();
       break;
+    case 'failed-chapters':
+      if (isOrigBook()) break;
+      openFailedModal();
+      break;
     case 'cleanup-chapter':
       if (isOrigBook()) break;
       startTranslate(R.bookId, { mode: 'cleanup', chapters: [R.idx] });
@@ -4153,8 +4597,30 @@ document.addEventListener('keydown', (e) => {
   const tag = (e.target && e.target.tagName) || '';
   if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
   if (S.view !== 'reader' || !R.meta) return;
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
+    e.preventDefault();
+    openBookSearchModal();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
+    e.preventDefault();
+    addBookmarkHere();
+    return;
+  }
   if (e.key === 'ArrowLeft' && R.idx > 0) { location.hash = `#/book/${R.bookId}/${R.idx - 1}`; }
   else if (e.key === 'ArrowRight' && R.idx < R.meta.chapters.length - 1) { location.hash = `#/book/${R.bookId}/${R.idx + 1}`; }
+});
+
+// 窗口尺寸变化：虚拟目录重新计算可视窗口
+let tocResizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(tocResizeTimer);
+  tocResizeTimer = setTimeout(() => {
+    if (S.view === 'reader' && R.meta && $('#toc-list')) {
+      R._tocWin = '';
+      renderTocWindow(true);
+    }
+  }, 120);
 });
 
 // ---------------- 路由与启动 ----------------

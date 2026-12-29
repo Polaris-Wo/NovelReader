@@ -15,6 +15,7 @@ data/vocab.json
 data/stats.json
 data/notes.json
 data/progress.json
+data/bookmarks.json
 data/library_index.json
 data/search_index.sqlite*
 

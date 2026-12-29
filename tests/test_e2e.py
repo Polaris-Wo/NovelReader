@@ -3,11 +3,13 @@
 运行: python tests/test_e2e.py
 """
 import base64
+import hashlib
 import io
 import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -354,6 +356,19 @@ def run():
         bk = call(f"/api/book/{bid}")
         check(bk["book"]["translated_count"] == 1 and bk["book"]["partial_count"] == 1, "counts")
         check(MOCK_CALLS["translate"] >= 8, f"translate calls={MOCK_CALLS['translate']}")
+        # 失败段落汇总 + 只重试失败段落（mode: failed）
+        fs = call(f"/api/book/{bid}/failed")
+        check(fs["count"] == 1 and fs["failed_paragraphs"] == 2 and fs["chapters"][0]["index"] == 0
+              and fs["chapters"][0]["failed"] == 2 and fs["chapters"][0]["total"] == 3, f"failed summary: {fs}")
+        r = call(f"/api/book/{bid}/translate", {"mode": "failed"})
+        check(r["ok"] and r["job"]["chapter_idxs"] == [0], f"translate mode failed picks partial chapter: {r['job']['chapter_idxs']}")
+        call(f"/api/book/{bid}/cancel", {})
+        t0 = time.time()
+        while time.time() - t0 < 25:
+            j = call(f"/api/book/{bid}/job")["job"]
+            if j["status"] != "running":
+                break
+            time.sleep(0.3)
         # 翻译第 3 章
         r = call(f"/api/book/{bid}/translate", {"mode": "list", "chapters": [2]})
         t0 = time.time()
@@ -402,6 +417,24 @@ def run():
         print("== 书库搜索 / 网页链接导入 ==")
         r = call("/api/search", {"query": "reluctantly"})
         check(os.path.exists(os.path.join(tmp, "search_index.sqlite")), "search index sqlite created")
+        # FTS 由启动后台预热线程/增量同步建立，这里最多等几秒让它就绪
+        fts_meta, fts_n = None, 0
+        for _ in range(60):
+            fc = sqlite3.connect(os.path.join(tmp, "search_index.sqlite"))
+            try:
+                row = fc.execute("SELECT value FROM search_meta WHERE key='fts'").fetchone()
+                fts_meta = row[0] if row else None
+                if fts_meta == "trigram":
+                    fts_n = fc.execute("SELECT COUNT(*) FROM paras_fts").fetchone()[0]
+            except sqlite3.Error:
+                pass
+            finally:
+                fc.close()
+            if fts_meta in ("trigram", "none") and (fts_meta != "trigram" or fts_n > 0):
+                break
+            time.sleep(0.1)
+        check(fts_meta in ("trigram", "none") and (fts_meta != "trigram" or fts_n > 0),
+              f"search fts index ready: {fts_meta} rows={fts_n}")
         hit = [x for x in r["results"] if x["field"] == "en" and x["para_index"] == 1 and x["chapter_index"] == 1]
         check(r["total"] >= 2 and len(hit) == 1 and hit[0]["book_id"] == bid and "reluctantly" in hit[0]["snippet"], f"search en: {r['total']} {r['results'][:2]}")
         check(hit[0]["snippet_zh"].startswith("I am ready"), "en hit carries zh source")
@@ -415,6 +448,24 @@ def run():
         check(any(x["field"] == "en" and x["para_index"] == 1 for x in r["results"]), "multi-term AND search")
         r = call("/api/search", {"query": "不存在的词xyz"})
         check(r["total"] == 0 and r["results"] == [], "search no result")
+        # 限定单本书搜索（阅读器内「在本书内搜索」用）
+        r = call("/api/search", {"query": "reluctantly", "book_id": bid})
+        check(r["total"] >= 1 and all(x["book_id"] == bid for x in r["results"]), f"search scoped to book: {r['total']}")
+        r = call("/api/search", {"query": "第一段", "book_id": "b000000000000"})
+        check(r["total"] == 0 and r["results"] == [], "search scoped to missing book empty")
+        r = call("/api/search", {"query": "第一段"})
+        check(r["total"] >= 1, "unscoped search still works after scoped search")
+        # 命中流式处理：单章命中超过 12 段时只展示 12 条，但总数仍准确（FTS 与 LIKE 两条路径都测）
+        many_txt = "第一章 很多\n" + "\n".join(f"第{i}段 keywordabc 内容。" for i in range(15)) + "\n"
+        mres = call("/api/import_text", {"title": "搜索上限测试", "text": many_txt})
+        mid2 = mres["book"]["id"]
+        r = call("/api/search", {"query": "keywordabc", "book_id": mid2})
+        ch_hits = [x for x in r["results"] if x["field"] == "zh"]
+        check(r["total"] == 15 and len(ch_hits) == 12, f"search caps per-chapter hits but keeps total (fts): {r['total']} {len(ch_hits)}")
+        r = call("/api/search", {"query": "内容", "book_id": mid2})
+        ch_hits = [x for x in r["results"] if x["field"] == "zh"]
+        check(r["total"] == 15 and len(ch_hits) == 12, f"search caps per-chapter hits but keeps total (like): {r['total']} {len(ch_hits)}")
+        call(f"/api/book/{mid2}/delete", {})
         # 网页链接导入
         wp = WEB["port"]
         r = call("/api/import_url", {"url": f"http://127.0.0.1:{wp}/article.html"})
@@ -750,6 +801,156 @@ def run():
         r = call("/api/search", {"query": "新章节正文内容第40段"})
         check(any(x["book_id"] == abid and x["chapter_index"] == 39 for x in r["results"]),
               "search index picks up appended chunk incrementally")
+        # 连续多章都以同一个短句开头（网文常见）时，追更不能把新章误判成重复丢掉
+        def short_chapter(i):
+            return f"第{i}章 短句开头{i}\n\n傍晚\n\n这是第{i}章的独有正文内容，用来区分不同章节。"
+        short_txt = "\n\n".join(short_chapter(i) for i in range(1, 6))
+        r = call("/api/import", {"files": [{"name": "短句开头.txt", "data_b64": base64.b64encode(short_txt.encode("utf-8")).decode()}]})
+        sbid = r["book"]["id"]
+        check(r["book"]["chapter_count"] == 5, f"short-opening book created: {r['book']['chapter_count']}")
+        add_short = "\n\n".join(short_chapter(i) for i in range(4, 9))
+        r = call(f"/api/book/{sbid}/append", {"text": add_short})
+        check(r["ok"] and r["added"] == 3 and r["skipped"] == 2 and r["book"]["chapter_count"] == 8,
+              f"append keeps chapters with same short opening: added={r.get('added')} skipped={r.get('skipped')}")
+        r = call(f"/api/book/{sbid}/append", {"text": add_short})
+        check(r["ok"] and r["added"] == 0 and r["skipped"] == 5, f"re-append short-opening all skipped: {r['added']}/{r['skipped']}")
+        # 老版本分块书（header 无 fp / 无 fp_version）：追更时按需回填指纹，去重仍正确
+        old_id = "b01d000f0a01"
+        old_body = [{"index": i, "title": f"第{i + 1}章 短句开头{i + 1}", "paragraphs": ["傍晚", f"这是第{i + 1}章的独有正文内容，用来区分不同章节。"],
+                     "en": None, "en_title": None} for i in range(3)]
+        os.makedirs(os.path.join(tmp, "chapters", old_id), exist_ok=True)
+        with open(os.path.join(tmp, "chapters", old_id, "chunk-00000.json"), "w", encoding="utf-8") as f:
+            json.dump(old_body, f, ensure_ascii=False)
+        old_meta = {
+            "id": old_id, "title": "老书无指纹", "author": "", "lang": "zh", "source_type": "txt",
+            "exam": "cet4", "created_at": 1, "updated_at": 1, "last_chapter": 0, "last_scroll": 0.0, "last_read_at": 0,
+            "storage": 2,
+            "chapters": [[c["title"], "", "none", len(c["paragraphs"]), sum(len(p) for p in c["paragraphs"]),
+                          hashlib.sha1("傍晚".encode("utf-8")).hexdigest()[:20]] for c in old_body],
+        }
+        with open(os.path.join(tmp, "books", old_id + ".json"), "w", encoding="utf-8") as f:
+            json.dump(old_meta, f, ensure_ascii=False)
+        old_add = "\n\n".join(short_chapter(i) for i in range(4, 6))
+        r = call(f"/api/book/{old_id}/append", {"text": old_add})
+        check(r["ok"] and r["added"] == 2 and r["skipped"] == 0 and r["book"]["chapter_count"] == 5,
+              f"old book backfills fp and keeps short-opening chapters: {r.get('added')}/{r.get('skipped')}")
+        r = call(f"/api/book/{old_id}/append", {"text": old_add})
+        check(r["ok"] and r["added"] == 0 and r["skipped"] == 2, f"old book re-append skipped by fp: {r['added']}/{r['skipped']}")
+        with open(os.path.join(tmp, "books", old_id + ".json"), encoding="utf-8") as f:
+            old_saved = json.load(f)
+        check(old_saved.get("fp_version") == 1 and all(h[6] for h in old_saved["chapters"]),
+              "old book meta persisted fp + fp_version")
+        # 标题归一化去重：全角数字 / 中文数字章号 / 标点差异的同一章不会被重复追加
+        for dup_title in ("第１章　甲\n完全不同的另一版正文内容。", "第一回：甲！\n又是不同的正文内容。"):
+            r = call(f"/api/book/{abid}/append", {"text": dup_title})
+            check(r["ok"] and r["added"] == 0 and r["skipped"] == 1 and r["book"]["chapter_count"] == 40,
+                  f"append dedupes normalized title variant: {r.get('added')}/{r.get('skipped')}")
+        # 开头四段相同、结尾不同 → 不能误判为重复（尾部分指纹参与去重）
+        head4 = "\n\n".join(["第一段相同。", "第二段相同。", "第三段相同。", "第四段相同。"])
+        r = call(f"/api/book/{sbid}/append", {"text": head4 + "\n\n甲章结尾。"})
+        sb1 = r["book"]["chapter_count"]
+        r = call(f"/api/book/{sbid}/append", {"text": head4 + "\n\n乙章结尾。"})
+        check(r["ok"] and r["added"] == 1 and r["book"]["chapter_count"] == sb1 + 1,
+              f"append keeps chapters with same head but different tail: {r.get('added')}/{r.get('skipped')}")
+        r = call(f"/api/book/{sbid}/append", {"text": head4 + "\n\n乙章结尾。"})
+        check(r["ok"] and r["added"] == 0 and r["skipped"] == 1, f"append same head+tail still deduped: {r['added']}/{r['skipped']}")
+
+        print("== 重新导入正文（同书替换，保留翻译 / 笔记 / 进度） ==")
+        rb_txt = ("第一章 甲\n甲的第一段内容。\n\n"
+                  "第二章 乙\n乙的第一段内容。\n\n"
+                  "第三章 丙\n丙的第一段内容。\n")
+        r = call("/api/import", {"files": [{"name": "重导测试.txt", "data_b64": base64.b64encode(rb_txt.encode("utf-8")).decode()}]})
+        rbid = r["book"]["id"]
+        call(f"/api/book/{rbid}/translate", {"mode": "list", "chapters": [0]})
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            job = call(f"/api/book/{rbid}/job")["job"]
+            if job["status"] != "running":
+                break
+            time.sleep(0.3)
+        call(f"/api/book/{rbid}/progress", {"chapter": 2, "scroll": 120})
+        n_res = call("/api/notes", {"action": "add", "book_id": rbid, "book_title": "重导测试", "chapter": 2,
+                                    "chapter_title": "第三章 丙", "para": 0, "quote_zh": "丙的第一段内容。", "note": "好句"})
+        call("/api/vocab", {"action": "add", "word": "testword", "familiarity": "new", "book_id": rbid,
+                            "book_title": "重导测试", "chapter": 2, "context_en": "x", "context_zh": "y"})
+        bm_res = call(f"/api/book/{rbid}/bookmark", {"chapter": 2, "para": 0})
+        rb_bmid = bm_res["bookmark"]["id"]
+        # 新文本在第二章前插了一章：第一、二、三章的位置变为 0、2、3
+        rb_new = ("第一章 甲\n甲的第一段内容。\n\n"
+                  "番外 补章\n补章的正文内容。\n\n"
+                  "第二章 乙\n乙的第一段内容。\n\n"
+                  "第三章 丙\n丙的第一段内容。\n")
+        r = call(f"/api/book/{rbid}/reimport", {"text": rb_new})
+        check(r["ok"] and r["chapter_count"] == 4 and r["kept_translated"] == 1 and r["book"]["chapter_count"] == 4,
+              f"reimport keeps translated chapter: { {k: r.get(k) for k in ('chapter_count', 'kept_translated', 'notes_moved', 'vocab_moved')} }")
+        rc0 = call(f"/api/book/{rbid}/chapter/0")
+        rc1 = call(f"/api/book/{rbid}/chapter/1")
+        rc2 = call(f"/api/book/{rbid}/chapter/2")
+        check(rc0["status"] == "done" and rc0["en"] and rc0["en"][0].startswith("EN[") and rc0["paragraphs"] == ["甲的第一段内容。"],
+              f"reimport carries over translation by content: {rc0['status']} {rc0.get('en')}")
+        check(rc1["title"] == "番外 补章" and rc1["paragraphs"] == ["补章的正文内容。"] and rc2["title"] == "第二章 乙"
+              and rc2["paragraphs"] == ["乙的第一段内容。"] and rc2["status"] == "none",
+              "reimport rewrites chapter content/order")
+        notes_after = call("/api/notes")
+        nitem = next(x for x in notes_after["items"] if x["id"] == n_res["item"]["id"])
+        check(nitem["chapter"] == 3 and nitem["chapter_title"] == "第三章 丙" and r["notes_moved"] == 1,
+              f"reimport remaps note chapter index: {nitem['chapter']} moved={r.get('notes_moved')}")
+        vocab_after = call("/api/vocab")["words"]
+        vitem = next(x for x in vocab_after if x["word"] == "testword")
+        check(vitem["chapter"] == 3 and r["vocab_moved"] == 1, f"reimport remaps vocab chapter index: {vitem['chapter']}")
+        rb_sum = call(f"/api/book/{rbid}")["book"]
+        check(rb_sum["last_chapter"] == 3 and r["last_chapter"] == 3, f"reimport remaps reading progress: {rb_sum['last_chapter']}")
+        rb_full = call(f"/api/book/{rbid}")
+        check(r.get("bookmarks_moved") == 1 and rb_full.get("bookmarks") and rb_full["bookmarks"][0]["id"] == rb_bmid
+              and rb_full["bookmarks"][0]["chapter"] == 3, f"reimport remaps bookmark: {r.get('bookmarks_moved')} {rb_full.get('bookmarks')}")
+        check(call("/api/search", {"query": "补章的正文内容"})["results"] and
+              any(x["book_id"] == rbid and x["chapter_index"] == 1 for x in call("/api/search", {"query": "补章的正文内容"})["results"]),
+              "search index picks up reimported content")
+        # 增量同步（重写 chunk 后删旧行 + 插新行）后 FTS 索引必须与 paras 表一致
+        fc = sqlite3.connect(os.path.join(tmp, "search_index.sqlite"))
+        fts_int_ok = True
+        try:
+            fc.execute("INSERT INTO paras_fts(paras_fts) VALUES('integrity-check')")
+        except sqlite3.Error:
+            fts_int_ok = False
+        fc.close()
+        check(fts_int_ok, "fts index integrity after incremental chunk rewrite")
+        # 重新导入后章节变少：多余的 chunk 文件要清掉，旧章节读不到
+        shrink_txt = "".join(f"第{i}章 章{i}\n这是第{i}章的正文。\n\n" for i in range(1, 35))
+        r = call("/api/import", {"files": [{"name": "缩水.txt", "data_b64": base64.b64encode(shrink_txt.encode("utf-8")).decode()}]})
+        shid = r["book"]["id"]
+        check(r["book"]["chapter_count"] == 34, f"shrink book created: {r['book']['chapter_count']}")
+        r = call(f"/api/book/{shid}/reimport", {"text": "第一章 甲\n新正文一。\n\n第二章 乙\n新正文二。\n"})
+        sh_chunks = sorted(os.listdir(os.path.join(tmp, "chapters", shid)))
+        check(r["ok"] and r["chapter_count"] == 2 and sh_chunks == ["chunk-00000.json"] and r["book"]["chapter_count"] == 2,
+              f"reimport removes stale chunks: {sh_chunks}")
+        try:
+            call(f"/api/book/{shid}/chapter/33")
+            check(False, "reimport removed chapter should 404")
+        except urllib.error.HTTPError as e:
+            check(e.code == 404, f"removed chapter 404 got {e.code}")
+        for bad in ({"text": "短"}, {"text": ""}):
+            try:
+                call(f"/api/book/{rbid}/reimport", bad)
+                check(False, "bad reimport should fail")
+            except urllib.error.HTTPError as e:
+                check(e.code == 400, f"bad reimport 400 got {e.code}")
+
+        print("== 书签 ==")
+        r = call(f"/api/book/{bid}/bookmark", {"chapter": 0, "para": 1})
+        check(r["ok"] and r["bookmark"]["chapter"] == 0 and r["bookmark"]["para"] == 1 and r["bookmark"]["title"] == "第一章 开头"
+              and "中间有一段" in r["bookmark"]["snippet"], f"bookmark add: {r.get('bookmark')}")
+        bmid = r["bookmark"]["id"]
+        r = call(f"/api/book/{bid}/bookmark", {"chapter": 0, "para": 1})
+        check(r.get("exists") is True and len(r["bookmarks"]) == 1, "bookmark same position dedupes")
+        r = call(f"/api/book/{bid}/bookmark", {"chapter": 5, "para": 99})
+        check(r["bookmark"]["chapter"] == 2 and r["bookmark"]["para"] == 0, f"bookmark clamps chapter/para: {r['bookmark']}")
+        bk = call(f"/api/book/{bid}")
+        check(len(bk.get("bookmarks") or []) == 2, "bookmarks listed in book meta")
+        r = call(f"/api/book/{bid}/bookmark", {"action": "delete", "id": bmid})
+        check(r["ok"] and len(r["bookmarks"]) == 1, "bookmark delete")
+        r = call(f"/api/book/{eid}/bookmark", {"chapter": 0, "para": 0})
+        check(r["ok"] and len(r["bookmarks"]) == 1 and r["bookmark"]["snippet"], "bookmark on epub book")
 
         print("== 书籍信息 / 封面 ==")
         png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -782,6 +983,11 @@ def run():
         check(r["ok"], "delete epub book")
         check(not os.path.exists(cover_file), "cover file removed with book")
         check(not os.path.exists(os.path.join(tmp, "chapters", eid)), "chapter files removed with book")
+        with open(os.path.join(tmp, "bookmarks.json"), encoding="utf-8") as f:
+            bm_raw = json.load(f)
+        check(eid not in bm_raw, "bookmarks removed with deleted book")
+        r = call("/api/search", {"query": "电子书第一段"})
+        check(not any(x["book_id"] == eid for x in r["results"]), "deleted book removed from search index")
         with open(index_path, encoding="utf-8") as f:
             idx_del = json.load(f)
         check(eid not in idx_del.get("books", {}), "deleted book removed from summary index")
@@ -836,6 +1042,12 @@ def run():
         idx_tamper["books"][bid]["summary"]["chapter_count"] = 999
         with open(index_path, "w", encoding="utf-8") as f:
             json.dump(idx_tamper, f, ensure_ascii=False)
+        # 搜索索引是缓存：删掉整份，验证重启后预热/搜索能自动重建
+        for suf in ("", "-wal", "-shm"):
+            try:
+                os.remove(os.path.join(tmp, "search_index.sqlite" + suf))
+            except OSError:
+                pass
         proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--port", str(srv_port), "--no-browser"],
                                 cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         st = wait_server()
@@ -853,6 +1065,8 @@ def run():
               "progress persisted after restart (sidecar)")
         ch1 = call(f"/api/book/{bid}/chapter/1")
         check(ch1["status"] == "done" and ch1["en"][0].startswith("EN["), "translation persisted")
+        r = call("/api/search", {"query": "reluctantly"})
+        check(any(x["book_id"] == bid for x in r["results"]), "search works after restart with rebuilt index")
     finally:
         try:
             proc.terminate()

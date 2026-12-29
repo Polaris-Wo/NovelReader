@@ -1003,3 +1003,27 @@ body.fs .reader { padding: 8px 14px 12px 10px; }
 .tr-range-row input[type="number"] { width: 84px; height: 34px !important; text-align: center; padding: 0 6px; }
 .tr-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; }
 .tr-check input { width: 15px; height: 15px; accent-color: #6366f1; margin: 0; }
+
+/* v1.3.1 新增：虚拟目录 / 书签 / 失败段落 */
+.toc-spacer { position: relative; width: 100%; flex: none; }
+.toc-spacer .toc-item { position: absolute; left: 0; right: 0; height: 36px; }
+.link-btn { background: none; border: none; padding: 0; font: inherit; color: var(--accent); font-weight: 600; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+#btn-bookmark.has-bm { color: var(--accent); }
+.bm-row { display: flex; align-items: stretch; gap: 6px; margin-bottom: 6px; }
+.bm-jump {
+  flex: 1; min-width: 0; text-align: left; border: 1px solid var(--border); background: var(--surface);
+  border-radius: 10px; padding: 8px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+}
+.bm-jump:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.bm-ch { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bm-sn { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bm-del { flex: none; align-self: center; }
+.fm-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+  text-align: left; border: 1px solid var(--border); background: var(--surface); border-radius: 10px;
+  padding: 9px 12px; margin-bottom: 6px; cursor: pointer; font-size: 13px; color: var(--text);
+}
+.fm-row:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.fm-ch { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fm-bad { flex: none; font-size: 12px; color: var(--amber); font-weight: 600; }

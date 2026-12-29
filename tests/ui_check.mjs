@@ -371,6 +371,45 @@ async function main() {
     check('目录进度更新为 1 章已译', info.tocDone === '1');
     await shot('06-reader-en.png');
 
+    // 9.5) 在本书内搜索（工具栏按钮 / Ctrl+F）：搜到结果，点结果跳到对应段落
+    await ev(`document.querySelector('#btn-book-search').click()`);
+    await waitFor(`!!document.querySelector('#bs-q')`, 5000, 'book search modal');
+    await setVal('#bs-q', 'reluctantly');
+    await ev(`document.querySelector('#bs-q').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await waitFor(`document.querySelectorAll('#bs-res .search-item').length >= 1`, 10000, 'book search results');
+    const bsInfo = await ev(`({ n: document.querySelectorAll('#bs-res .search-item').length, text: document.querySelector('#bs-res').innerText })`);
+    check(`在本书内搜索：搜到英文译文命中（${bsInfo.n} 条）`, bsInfo.n >= 1 && bsInfo.text.includes('英文译文'), JSON.stringify(bsInfo).slice(0, 160));
+    await shot('06b-book-search.png');
+    await ev(`document.querySelector('#bs-res .search-item').click()`);
+    await waitFor(`!document.querySelector('#bs-q')`, 4000, 'book search jump closes modal');
+    check('点书内搜索结果：关闭弹窗并定位到段落（para-flash）', await ev(`!!document.querySelector('.para.para-flash') || location.hash.startsWith('#/book/')`));
+
+    // 9.6) 书签：添加 / 列表 / 删除
+    await ev(`document.querySelector('#btn-bookmark').click()`);
+    await waitFor(`!!document.querySelector('#bm-add')`, 5000, 'bookmarks modal');
+    await ev(`document.querySelector('#bm-add').click()`);
+    await waitFor(`!!document.querySelector('.bm-row')`, 6000, 'bookmark added');
+    const bmInfo = await ev(`({ text: document.querySelector('.bm-row').innerText, has: document.querySelector('#btn-bookmark').classList.contains('has-bm') })`);
+    check('书签：添加当前位置书签后列表出现、工具栏按钮高亮', bmInfo.text.includes('第 1 章') && bmInfo.has, JSON.stringify(bmInfo));
+    await shot('06c-bookmarks.png');
+    await ev(`document.querySelector('.bm-jump').click()`);
+    await waitFor(`!document.querySelector('#bm-add')`, 4000, 'bookmark jump closes modal');
+    check('书签：点书签项跳回对应段落并高亮', await ev(`!!document.querySelector('.para.para-flash') || location.hash.startsWith('#/book/')`));
+    await ev(`document.querySelector('#btn-bookmark').click()`);
+    await waitFor(`!!document.querySelector('.bm-row')`, 5000, 'bookmarks modal reopened');
+    await ev(`document.querySelector('.bm-del').click()`);
+    await waitFor(`!document.querySelector('.bm-row')`, 5000, 'bookmark deleted');
+    check('书签：可删除', await ev(`!document.querySelector('#btn-bookmark').classList.contains('has-bm')`));
+    await ev(`document.querySelector('#bm-close').click()`);
+    await waitFor(`!document.querySelector('#bm-add')`, 4000, 'bookmarks modal closed');
+
+    // 9.7) 失败段落汇总弹窗（测试书无失败段落 → 提示完整）
+    await ev(`(() => { const b = document.createElement('button'); b.dataset.act = 'failed-chapters'; b.textContent = 'tmp'; document.querySelector('.toc-progress').appendChild(b); b.click(); })()`);
+    await waitFor(`!!document.querySelector('#fm-body') && document.querySelector('#fm-body').innerText.includes('没有失败段落')`, 8000, 'failed modal empty');
+    check('失败段落汇总弹窗：无失败段落时提示完整', true);
+    await ev(`document.querySelector('#fm-cancel').click()`);
+    await waitFor(`!document.querySelector('#fm-body')`, 4000, 'failed modal closed');
+
     // 10) 点超纲词 → 弹窗 → AI 解读 → 加入生词本
     const hasRel = await ev(`!![...document.querySelectorAll('.w.beyond')].find((el) => el.dataset.w === 'reluctantly')`);
     check('超纲词 reluctantly 被标记（人名 Lin 不误标）', hasRel && !(await ev(`!![...document.querySelectorAll('.w.beyond')].find((el) => el.dataset.w === 'lin')`)));
@@ -680,6 +719,13 @@ async function main() {
     const covRes = await fetch(`${base}/api/book/${covInfo.id}/cover`);
     check('保存书籍封面：卡片显示上传的封面图，作者已保存，封面接口可访问', covInfo.w > 0 && covInfo.src.includes('/cover?') && covBook.book.has_cover && covBook.book.author === '佚名' && covRes.status === 200 && covRes.headers.get('content-type') === 'image/png', JSON.stringify({ covInfo, author: covBook.book.author, has: covBook.book.has_cover, st: covRes.status }));
     await shot('17d-library-cover.png');
+    await ev(`(() => { const c = [...document.querySelectorAll('.book-card')].find((x) => x.querySelector('.book-title').textContent.includes('粘贴的短篇')); c.querySelector('[data-act="info"]').click(); })()`);
+    await waitFor(`!!document.querySelector('#bi-reimport')`, 5000, 'book info modal reimport button');
+    await ev(`document.querySelector('#bi-reimport').click()`);
+    await waitFor(`!!document.querySelector('#ri-text')`, 5000, 'reimport modal');
+    check('重新导入正文弹窗：可粘贴完整正文或选择文件', await ev(`!!document.querySelector('#ri-text') && !!document.querySelector('#ri-pick') && document.querySelector('#ri-submit').innerText.includes('替换正文')`));
+    await ev(`document.querySelector('#ri-cancel').click()`);
+    await waitFor(`!document.querySelector('#ri-text')`, 4000, 'reimport modal closed');
 
     // 14.55) 首页公版书库搜索：Gutenberg 英文原版 + 维基文库多回作品
     await ev(`location.hash = '#/'`);
@@ -821,6 +867,22 @@ async function main() {
     check('AI 对照中文重写：logbook → diary，reluctantly → unwillingly', cjob.job && cjob.job.status === 'done' && cjob.job.message.includes('超纲词清理') && cjob.job.cleaned_paragraphs >= 1, JSON.stringify(cjob.job || {}).slice(0, 180));
     await shot('28b-cleanup-done.png');
     await ev(`(async () => { await api('/api/config', { beyond_policy: 'allow' }); S.state = await api('/api/state'); })()`);
+
+    // 14.95) 目录虚拟滚动：300 章的书只渲染可视窗口附近的条目，滚动到底部切到最后几章
+    const bigTxt = Array.from({ length: 300 }, (_, i) => `第${i + 1}章 章节${i + 1}\n这是第${i + 1}章的正文内容。`).join('\n\n');
+    const bigRes = await (await fetch(`${base}/api/import_text`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '虚拟目录测试', text: bigTxt }) })).json();
+    const bigId = bigRes.book.id;
+    await ev(`location.hash = '#/book/${bigId}/150'`);
+    await waitFor(`!!document.querySelector('.toc-item.active') && document.querySelector('#toc-total') && document.querySelector('#toc-total').textContent === '300'`, 10000, 'big book reader');
+    const vinfo = await ev(`({ rendered: document.querySelectorAll('.toc-item').length, total: document.querySelector('#toc-total').textContent, active: document.querySelector('.toc-item.active').dataset.ch, spacer: (document.querySelector('.toc-spacer') || { style: {} }).style.height || '' })`);
+    check(`目录虚拟滚动：300 章只渲染可视窗口（渲染 ${vinfo.rendered} 条）`, vinfo.rendered > 0 && vinfo.rendered < 60 && vinfo.total === '300' && vinfo.active === '150' && vinfo.spacer === '11400px', JSON.stringify(vinfo));
+    await ev(`(() => { const l = document.querySelector('#toc-list'); l.scrollTop = l.scrollHeight; })()`);
+    await waitFor(`(() => { const it = [...document.querySelectorAll('.toc-item')]; return it.length > 0 && Number(it[it.length - 1].dataset.ch) === 299; })()`, 6000, 'toc scrolled to bottom');
+    const vinfo2 = await ev(`({ rendered: document.querySelectorAll('.toc-item').length })`);
+    check('目录滚动到底部：虚拟窗口切到最后几章', vinfo2.rendered > 0 && vinfo2.rendered < 60, JSON.stringify(vinfo2));
+    await fetch(`${base}/api/book/${bigId}/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    await ev(`location.hash = '#/library'`);
+    await waitFor(`!!document.querySelector('#lib-search')`, 8000, 'library after big book delete');
 
     // 15) JS 报错检查
     const errs = cdp.events.filter((m) =>

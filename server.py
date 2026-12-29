@@ -7,6 +7,7 @@
 import base64
 import collections
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import unicodedata
 import uuid
 import urllib.error
 import urllib.request
@@ -29,7 +31,7 @@ import dict_service
 import importer
 import online
 
-APP_VERSION = "1.3.0"   # 与 package.json / installer.iss 保持一致
+APP_VERSION = "1.3.1"   # 与 package.json / installer.iss 保持一致
 RELEASES_API = os.environ.get("NOVELREADER_RELEASES_API") or "https://api.github.com/repos/Polaris-Wo/NovelReader/releases/latest"
 RELEASES_PAGE = "https://github.com/Polaris-Wo/NovelReader/releases"
 
@@ -44,6 +46,7 @@ VOCAB_PATH = os.path.join(DATA_DIR, "vocab.json")
 STATS_PATH = os.path.join(DATA_DIR, "stats.json")
 NOTES_PATH = os.path.join(DATA_DIR, "notes.json")
 PROGRESS_PATH = os.path.join(DATA_DIR, "progress.json")
+BOOKMARKS_PATH = os.path.join(DATA_DIR, "bookmarks.json")
 LIBRARY_INDEX_PATH = os.path.join(DATA_DIR, "library_index.json")
 SEARCH_DB_PATH = os.path.join(DATA_DIR, "search_index.sqlite")
 LIBRARY_INDEX_VERSION = 1
@@ -77,13 +80,17 @@ try:
 except ValueError:
     MAX_BOOK_CACHE = 4
 PROGRESS = None   # book_id -> {last_chapter, last_scroll, last_read_at}（轻量进度文件）
+BOOKMARKS = None  # book_id -> [{id, chapter, para, title, snippet, created_at}]（书签文件）
 LIBRARY_INDEX = None  # 书库摘要索引（按书籍文件 mtime/size 校验）
 JOBS = {}         # book_id -> 最近一次任务状态
 ACTIVE_JOB = {"book_id": None}
 ONLINE_JOBS = {}  # book_id -> 公版书库章节下载进度
+_SEARCH_META_CACHE = {}   # book_id -> ((mtime_ns, size), meta)  搜索用轻量元数据缓存
 EXPLAIN_CACHE = {}
 DICT = None
 DICT_COUNT = 0
+_CONFIG_CACHE = {"key": None, "raw": None}   # config.json 解析缓存（按 mtime_ns/size 失效）
+_CONFIG_LOCK = threading.Lock()
 
 
 def now():
@@ -159,11 +166,23 @@ def _normalize_config(saved) -> dict:
 
 def load_config() -> dict:
     try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            saved = json.load(f)
-    except (OSError, ValueError):
-        saved = None
-    return _normalize_config(saved)
+        st = os.stat(CONFIG_PATH)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    with _CONFIG_LOCK:
+        if key is not None and _CONFIG_CACHE["key"] == key:
+            raw = _CONFIG_CACHE["raw"]
+        else:
+            try:
+                with open(CONFIG_PATH, encoding="utf-8") as f:
+                    raw = json.load(f)
+            except (OSError, ValueError):
+                raw = None
+            _CONFIG_CACHE["key"] = key
+            _CONFIG_CACHE["raw"] = raw
+    # 每次都从原始 JSON 重新归一化（返回全新的 dict，调用方随便改）
+    return _normalize_config(raw)
 
 
 def save_config(cfg: dict):
@@ -178,6 +197,9 @@ def save_config(cfg: dict):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
     os.replace(tmp, CONFIG_PATH)
+    with _CONFIG_LOCK:
+        _CONFIG_CACHE["key"] = None
+        _CONFIG_CACHE["raw"] = None
 
 
 def find_service(cfg: dict, sid):
@@ -360,6 +382,40 @@ def _para_key(paras: list) -> str:
     return hashlib.sha1(_norm_para(paras[0]).encode("utf-8")).hexdigest()[:20]
 
 
+CHAPTER_FP_VERSION = 1          # 章节内容指纹版本（老书追更时按需回填；算法变了就 +1，回填时会重算）
+CHAPTER_FP_PARAS = 4            # 指纹头部取前几段
+CHAPTER_FP_CHARS = 200          # 指纹头部累计字数上限
+CHAPTER_FP_TAIL_PARAS = 2       # 指纹尾部取最后几段（头部不够区分时再兜底）
+CHAPTER_FP_TAIL_CHARS = 100     # 指纹尾部累计字数上限
+
+
+def _chapter_fp(paras: list) -> str:
+    """章节内容指纹：头部前几段（约 200 字）+ 尾部最后几段（约 100 字）归一化后算哈希。
+
+    - 只取首段前 80 字太容易撞车：网文常见以「傍晚」「第二天」这类短句作为首段，
+      不同章节的指纹会相同，追更去重时就会把新章误判成已有章节而丢掉；
+    - 加上尾部几段，避免「开头套话相同、正文不同」的两章再次撞车。
+    指纹只用于追更去重，撞车会丢章（严重），漏判只会多出一章可手动删，所以宁可严格。
+    """
+    ps = [re.sub(r"\s+", "", p or "") for p in (paras or [])]
+    ps = [p for p in ps if p]
+    if not ps:
+        return ""
+    head, n = [], 0
+    for s in ps[:CHAPTER_FP_PARAS]:
+        take = s[: max(0, CHAPTER_FP_CHARS - n)]
+        if not take:
+            break
+        head.append(take)
+        n += len(take)
+        if n >= CHAPTER_FP_CHARS:
+            break
+    tail = ""
+    if len(ps) > CHAPTER_FP_PARAS:
+        tail = "".join(ps[-CHAPTER_FP_TAIL_PARAS:])[-CHAPTER_FP_TAIL_CHARS:]
+    return hashlib.sha1(("\x1f".join(head) + "\x1e" + tail).encode("utf-8")).hexdigest()[:20]
+
+
 def _chapter_header(idx: int, ch: dict, lang: str = "zh") -> dict:
     ps = ch.get("paragraphs") or []
     return {
@@ -370,6 +426,7 @@ def _chapter_header(idx: int, ch: dict, lang: str = "zh") -> dict:
         "para_count": len(ps),
         "total_chars": sum(len(p or "") for p in ps),
         "first_key": _para_key(ps),
+        "fp": _chapter_fp(ps),
     }
 
 
@@ -382,6 +439,7 @@ def _header_to_compact(h: dict) -> list:
         int(h.get("para_count") or 0),
         int(h.get("total_chars") or 0),
         h.get("first_key") or "",
+        h.get("fp") or "",
     ]
 
 
@@ -400,6 +458,7 @@ def _header_from_compact(row, idx: int = 0) -> dict:
         "para_count": int(g(3, 0) or 0),
         "total_chars": int(g(4, 0) or 0),
         "first_key": g(5, "") or "",
+        "fp": g(6, "") or "",
     }
 
 
@@ -438,6 +497,49 @@ def _entry_first_key(ch: dict) -> str:
         return ch.get("first_key") or ""
     ps = (ch or {}).get("paragraphs") or []
     return _para_key(ps)
+
+
+def _entry_fp(ch: dict) -> str:
+    """章节 header 的内容指纹；旧 header 没有 fp 时返回空串（由 _ensure_chapter_fps 回填）。"""
+    if isinstance(ch, dict) and "fp" in ch and "paragraphs" not in ch:
+        return ch.get("fp") or ""
+    return _chapter_fp((ch or {}).get("paragraphs") or [])
+
+
+def _ensure_chapter_fps(book: dict) -> bool:
+    """确保本书所有章节 header 都按当前版本算法带内容指纹 fp（直接读块文件，不污染块缓存）。
+
+    - 老书（无 fp / 无 fp_version）→ 首次追更时回填一次；
+    - fp_version 与 CHAPTER_FP_VERSION 不一致 → 全量重算（以后改指纹算法也能自动升级）。
+    """
+    if book.get("fp_version") == CHAPTER_FP_VERSION:
+        return False
+    headers = book.get("chapters") or []
+    if not _is_split_book(book):
+        for h in headers:
+            if isinstance(h, dict):
+                h["fp"] = _chapter_fp(h.get("paragraphs") or [])
+        book["fp_version"] = CHAPTER_FP_VERSION
+        return True
+    bid = book["id"]
+    n = len(headers)
+    for ci in range(0, (n + CHAPTER_CHUNK_SIZE - 1) // CHAPTER_CHUNK_SIZE):
+        try:
+            with open(_chunk_path(bid, ci), encoding="utf-8") as f:
+                arr = json.load(f)
+        except (OSError, ValueError):
+            arr = None
+        for off in range(CHAPTER_CHUNK_SIZE):
+            idx = ci * CHAPTER_CHUNK_SIZE + off
+            if idx >= n:
+                break
+            h = headers[idx]
+            if not isinstance(h, dict):
+                continue
+            body = arr[off] if isinstance(arr, list) and off < len(arr) and isinstance(arr[off], dict) else None
+            h["fp"] = _chapter_fp((body or {}).get("paragraphs") or [])
+    book["fp_version"] = CHAPTER_FP_VERSION
+    return True
 
 
 def get_chapter(book: dict, idx: int) -> dict:
@@ -518,6 +620,243 @@ def _append_chapter(book: dict, ch: dict) -> int:
     return idx
 
 
+def _read_all_bodies(book: dict) -> list:
+    """按 header 顺序读出整本书的章节正文（直接读块文件，不经过块缓存）。"""
+    bid = book["id"]
+    headers = book.get("chapters") or []
+    n = len(headers)
+    out = []
+    for ci in range(0, (n + CHAPTER_CHUNK_SIZE - 1) // CHAPTER_CHUNK_SIZE):
+        try:
+            with open(_chunk_path(bid, ci), encoding="utf-8") as f:
+                arr = json.load(f)
+        except (OSError, ValueError):
+            arr = None
+        for off in range(CHAPTER_CHUNK_SIZE):
+            idx = ci * CHAPTER_CHUNK_SIZE + off
+            if idx >= n:
+                break
+            body = arr[off] if isinstance(arr, list) and off < len(arr) and isinstance(arr[off], dict) else None
+            h = headers[idx] if isinstance(headers[idx], dict) else {}
+            out.append(body or {"index": idx, "title": h.get("title") or "", "paragraphs": [],
+                                "en": None, "en_title": None})
+    return out
+
+
+def reimport_book_content(book: dict, incoming: list) -> dict:
+    """用重新解析出的章节整本替换正文（同一本书、同一个 book_id，不删书）。
+
+    - 正文逐段一致的旧章节，把英文翻译 / 英文标题带过来（译文与段落一一对应，内容变了就不能硬套）；
+    - 阅读进度、读书笔记、生词本里的章节号按「内容指纹 → 标题」映射到新序号。
+    调用方需持有 LOCK。
+    """
+    bid = book["id"]
+    lang = book_lang(book)
+    old_bodies = _read_all_bodies(book)
+    old_headers = book.get("chapters") or []
+
+    old_by_fp, old_by_title = {}, {}
+    for i, ob in enumerate(old_bodies):
+        paras = ob.get("paragraphs") or []
+        fp = _chapter_fp(paras)
+        if fp:
+            old_by_fp.setdefault(fp, []).append(i)
+        oh = old_headers[i] if i < len(old_headers) and isinstance(old_headers[i], dict) else {}
+        tk = _title_key(ob.get("title") or oh.get("title") or "")
+        if tk:
+            old_by_title.setdefault(tk, []).append(i)
+
+    used_old, old_to_new = set(), {}
+    bodies, headers = [], []
+    kept_translated = 0
+    for i, c in enumerate(incoming):
+        paras = c.get("paragraphs") or []
+        title = (c.get("title") or f"第{i + 1}章")[:80]
+        body = {"index": i, "title": title, "paragraphs": paras, "en": None, "en_title": None}
+        old_i = None
+        for cand in old_by_fp.get(_chapter_fp(paras), []):
+            if cand not in used_old and (old_bodies[cand].get("paragraphs") or []) == paras:
+                old_i = cand
+                break
+        if old_i is None:
+            for cand in old_by_title.get(_title_key(title), []):
+                if cand not in used_old:
+                    old_i = cand
+                    break
+        if old_i is not None:
+            used_old.add(old_i)
+            old_to_new[old_i] = i
+            ob = old_bodies[old_i]
+            old_en = ob.get("en")
+            if ((ob.get("paragraphs") or []) == paras and isinstance(old_en, list)
+                    and len(old_en) == len(paras)):
+                body["en"] = list(old_en)
+                body["en_title"] = ob.get("en_title")
+                if any(isinstance(x, str) and x.strip() for x in old_en):
+                    kept_translated += 1
+        bodies.append(body)
+        headers.append(_chapter_header(i, body, lang))
+
+    new_by_title = {}
+    for i, h in enumerate(headers):
+        tk = _title_key(h.get("title") or "")
+        if tk:
+            new_by_title.setdefault(tk, []).append(i)
+
+    # 写章节块：先清掉旧块，避免残留多余的 chunk 文件（写盘成功前不动内存里的 book）
+    _clear_chunk_cache(bid)
+    cdir = _chapter_dir(bid)
+    if os.path.isdir(cdir):
+        shutil.rmtree(cdir)
+    os.makedirs(cdir, exist_ok=True)
+    _write_chunks(bid, bodies)
+
+    book["chapters"] = headers
+    book["storage"] = BOOK_STORAGE_VERSION
+    book["fp_version"] = CHAPTER_FP_VERSION
+
+    # 阅读进度映射
+    prog = _load_progress()
+    ent = prog.get(bid) if isinstance(prog.get(bid), dict) else {}
+    try:
+        old_prog = int(ent.get("last_chapter", book.get("last_chapter", 0)) or 0)
+    except (TypeError, ValueError):
+        old_prog = 0
+    new_prog = old_to_new.get(old_prog)
+    if new_prog is None:
+        new_prog = min(max(old_prog, 0), max(0, len(bodies) - 1))
+    book["last_chapter"] = new_prog
+    if isinstance(prog.get(bid), dict):
+        prog[bid]["last_chapter"] = new_prog
+        _save_progress()
+
+    # 读书笔记：章节序号重指
+    notes = load_notes()
+    notes_moved, notes_changed = 0, False
+    for item in notes.get("items") or []:
+        if not isinstance(item, dict) or item.get("book_id") != bid:
+            continue
+        try:
+            och = int(item.get("chapter") or 0)
+        except (TypeError, ValueError):
+            och = 0
+        nch = old_to_new.get(och)
+        if nch is None:
+            cands = new_by_title.get(_title_key(item.get("chapter_title") or "")) or []
+            nch = cands[0] if cands else None
+        if nch is None:
+            continue
+        changed = False
+        if nch != och:
+            item["chapter"] = nch
+            notes_moved += 1
+            changed = True
+        if 0 <= nch < len(headers):
+            new_title = headers[nch].get("title") or ""
+            if new_title and item.get("chapter_title") != new_title:
+                item["chapter_title"] = new_title
+                changed = True
+        if changed:
+            item["updated_at"] = now()
+            notes_changed = True
+    if notes_changed:
+        save_notes(notes)
+
+    # 生词本：章节序号重指
+    vocab = load_vocab()
+    vocab_moved = 0
+    for w in vocab:
+        if not isinstance(w, dict) or w.get("book_id") != bid:
+            continue
+        try:
+            och = int(w.get("chapter") or 0)
+        except (TypeError, ValueError):
+            continue
+        nch = old_to_new.get(och)
+        if nch is not None and nch != och:
+            w["chapter"] = nch
+            vocab_moved += 1
+    if vocab_moved:
+        save_vocab(vocab)
+
+    # 书签：章节序号重指
+    bms = _load_bookmarks().get(bid)
+    bookmarks_moved, bm_changed = 0, False
+    if isinstance(bms, list):
+        for x in bms:
+            if not isinstance(x, dict):
+                continue
+            try:
+                och = int(x.get("chapter") or 0)
+            except (TypeError, ValueError):
+                continue
+            nch = old_to_new.get(och)
+            if nch is None:
+                cands = new_by_title.get(_title_key(x.get("title") or "")) or []
+                nch = cands[0] if cands else None
+            if nch is None:
+                continue
+            if nch != och:
+                x["chapter"] = nch
+                bookmarks_moved += 1
+                bm_changed = True
+            if 0 <= nch < len(headers):
+                new_title = headers[nch].get("title") or ""
+                if new_title and x.get("title") != new_title:
+                    x["title"] = new_title
+                    bm_changed = True
+                # 重新导入后段落数可能变了：把段落下标夹在有效范围内，并刷新摘要
+                try:
+                    px = max(0, int(x.get("para") or 0))
+                except (TypeError, ValueError):
+                    px = 0
+                paras_new = bodies[nch].get("paragraphs") or []
+                if paras_new and px >= len(paras_new):
+                    px = len(paras_new) - 1
+                    x["para"] = px
+                    bm_changed = True
+                if 0 <= px < len(paras_new):
+                    sn = str(paras_new[px] or "")[:70]
+                    if sn and x.get("snippet") != sn:
+                        x["snippet"] = sn
+                        bm_changed = True
+        if bm_changed:
+            _save_bookmarks()
+
+    return {
+        "chapter_count": len(bodies),
+        "kept_translated": kept_translated,
+        "notes_moved": notes_moved,
+        "vocab_moved": vocab_moved,
+        "bookmarks_moved": bookmarks_moved,
+        "last_chapter": new_prog,
+    }
+
+
+def _parse_incoming_chapters(body: dict) -> list:
+    """追更 / 重新导入共用：解析请求体里的 files / text 为 [{title, paragraphs}]。"""
+    incoming = []
+    files_in = body.get("files") or []
+    if files_in:
+        files = []
+        for f in files_in[:500]:
+            name = str(f.get("name") or "未命名")
+            rel = str(f.get("path") or "") or None
+            try:
+                data = base64.b64decode(f.get("data_b64") or "")
+            except Exception:
+                raise ValueError(f"文件 {name} 读取失败")
+            if len(data) > 120 * 1024 * 1024:
+                raise ValueError(f"文件 {name} 太大了")
+            files.append((name, rel, data))
+        parsed = importer.parse_upload(files)
+        incoming.extend([c for c in parsed.get("chapters", []) if c.get("paragraphs")])
+    text = str(body.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+    if len(text.strip()) >= 10:
+        incoming.extend([c for c in importer.split_text_into_chapters(text) if c.get("paragraphs")])
+    return incoming
+
+
 def _migrate_book_to_split(book: dict) -> dict:
     """旧版整本书 JSON 自动迁移为 meta + 章节块文件（先写全部章节块，最后原子替换 meta）。"""
     bid = book["id"]
@@ -542,6 +881,7 @@ def _migrate_book_to_split(book: dict) -> dict:
     _write_chunks(bid, bodies)
     meta = {k: v for k, v in book.items() if k != "chapters"}
     meta["storage"] = BOOK_STORAGE_VERSION
+    meta["fp_version"] = CHAPTER_FP_VERSION
     meta["chapters"] = headers
     _write_book_meta(meta)
     try:
@@ -555,6 +895,66 @@ def _migrate_book_to_split(book: dict) -> dict:
 
 _SEARCH_LOCAL = threading.local()
 _SEARCH_DB_LOCK = threading.Lock()
+_FTS_BUILD_LOCK = threading.Lock()
+_SYNC_LOCK = threading.RLock()   # 序列化索引同步/预热，避免多线程同时写 SQLite 撞锁
+_FTS_WARMUP_STARTED = False
+_FTS_WARMUP_DONE = threading.Event()   # 预热线程结束后置位（失败时也置位，之后请求线程可重试）
+
+
+def _fts_state(conn) -> str:
+    try:
+        row = conn.execute("SELECT value FROM search_meta WHERE key='fts'").fetchone()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row else ""
+
+
+def _fts_ready(conn) -> bool:
+    return _fts_state(conn) == "trigram"
+
+
+def _build_fts(conn):
+    """建立 FTS5 trigram 索引（首次 / 升级时从已有 paras 回填）；不支持时标记 none 降级 LIKE。
+    调用方需持有 _FTS_BUILD_LOCK 并负责 commit。"""
+    if _fts_state(conn) in ("trigram", "none"):
+        return
+    try:
+        conn.execute("DROP TABLE IF EXISTS paras_fts")
+        conn.execute("""CREATE VIRTUAL TABLE paras_fts USING fts5(
+            zh, en, content='paras', content_rowid='rowid', tokenize='trigram')""")
+        conn.execute("INSERT INTO paras_fts(rowid, zh, en) SELECT rowid, zh, en FROM paras")
+        conn.execute("INSERT OR REPLACE INTO search_meta (key, value) VALUES ('fts', 'trigram')")
+    except sqlite3.Error:
+        try:
+            conn.execute("DROP TABLE IF EXISTS paras_fts")
+        except sqlite3.Error:
+            pass
+        conn.execute("INSERT OR REPLACE INTO search_meta (key, value) VALUES ('fts', 'none')")
+
+
+def _ensure_fts_on_conn(conn, blocking: bool = False):
+    """确保连接所在库的 FTS 索引状态已确定（首次 / 升级时建一次）。
+
+    - 后台预热线程用 blocking=True（大书可能要十几到几十秒，但只在启动后台跑一次）；
+    - 请求线程用 blocking=False：预热线程在忙就直接返回（本次走 LIKE，绝不在请求里干等）；
+      没有预热线程时（直接导入模块调用的小脚本/测试）非阻塞抢锁自己建。
+    """
+    if _fts_state(conn) in ("trigram", "none"):
+        return
+    if blocking:
+        _FTS_BUILD_LOCK.acquire()
+    else:
+        if _FTS_WARMUP_STARTED and not _FTS_WARMUP_DONE.is_set():
+            return
+        if not _FTS_BUILD_LOCK.acquire(blocking=False):
+            return
+    try:
+        _build_fts(conn)
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+    finally:
+        _FTS_BUILD_LOCK.release()
 
 
 def _search_conn():
@@ -576,6 +976,8 @@ def _search_conn():
                 book_id TEXT NOT NULL, chunk INTEGER NOT NULL,
                 mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
                 PRIMARY KEY (book_id, chunk))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS search_meta (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
             conn.commit()
     except Exception:
         try:
@@ -584,11 +986,75 @@ def _search_conn():
             pass
         raise
     _SEARCH_LOCAL.conn = conn
+    _ensure_fts_on_conn(conn, blocking=False)
     return conn
 
 
-def _sync_search_index(books: list):
-    """增量同步搜索索引：书籍块文件 mtime/size 没变就跳过，变了重建该块。"""
+def _book_meta_for_search(book_id: str) -> dict:
+    """搜索用的轻量书籍元数据：只读 meta 文件（展开后的 header），不占用 BOOKS 缓存。
+
+    之前搜索会把所有书 get_book 一遍，书多时会互相把正在读的书挤出 LRU 缓存。
+    按 meta 文件 mtime/size 缓存在 _SEARCH_META_CACHE 里，避免每次搜索重读 250KB JSON。
+    """
+    path = _book_path(book_id)
+    st = os.stat(path)
+    key = (st.st_mtime_ns, st.st_size)
+    ent = _SEARCH_META_CACHE.get(book_id)
+    if ent is not None and ent[0] == key:
+        return ent[1]
+    with open(path, encoding="utf-8") as f:
+        book = json.load(f)
+    if not _is_split_book(book):
+        return get_book(book_id)   # 旧格式书需要 get_book 触发迁移
+    if isinstance(book.get("chapters"), list):
+        book["chapters"] = [_header_from_compact(h, i) for i, h in enumerate(book["chapters"])]
+    _SEARCH_META_CACHE[book_id] = (key, book)
+    while len(_SEARCH_META_CACHE) > 32:
+        _SEARCH_META_CACHE.pop(next(iter(_SEARCH_META_CACHE)))
+    return book
+
+
+def _fts_delete_where(conn, where: str, params):
+    """删 paras 前先同步从 FTS 索引里移除对应行（external content 表需用 'delete' 命令带原值）。"""
+    if not _fts_ready(conn):
+        return
+    try:
+        rows = conn.execute(f"SELECT rowid, zh, en FROM paras WHERE {where}", params).fetchall()
+        if rows:
+            conn.executemany("INSERT INTO paras_fts(paras_fts, rowid, zh, en) VALUES('delete', ?, ?, ?)", rows)
+    except sqlite3.Error:
+        traceback.print_exc()
+
+
+def _fts_insert_where(conn, where: str, params):
+    if not _fts_ready(conn):
+        return
+    try:
+        rows = conn.execute(f"SELECT rowid, zh, en FROM paras WHERE {where}", params).fetchall()
+        if rows:
+            conn.executemany("INSERT INTO paras_fts(rowid, zh, en) VALUES(?,?,?)", rows)
+    except sqlite3.Error:
+        traceback.print_exc()
+
+
+def _sync_search_index(books: list, wait: bool = True) -> bool:
+    """增量同步搜索索引：书籍块文件 mtime/size 没变就跳过，变了重建该块。
+
+    wait=False（请求线程用）：若后台预热/另一个搜索正在同步（锁被占），最多等 0.5 秒就返回 False，
+    绝不让搜索请求干等大书的首次建索引。
+    """
+    if wait:
+        _SYNC_LOCK.acquire()
+    elif not _SYNC_LOCK.acquire(timeout=0.5):
+        return False
+    try:
+        _sync_search_index_locked(books)
+        return True
+    finally:
+        _SYNC_LOCK.release()
+
+
+def _sync_search_index_locked(books: list):
     conn = _search_conn()
     present = {b["id"] for b in books}
     old_ids = set()
@@ -598,6 +1064,7 @@ def _sync_search_index(books: list):
         except Exception:  # noqa: BLE001
             pass
     for bid in old_ids - present:
+        _fts_delete_where(conn, "book_id=?", (bid,))
         conn.execute("DELETE FROM paras WHERE book_id=?", (bid,))
         conn.execute("DELETE FROM chunk_state WHERE book_id=?", (bid,))
     for book in books:
@@ -618,6 +1085,8 @@ def _sync_search_index(books: list):
             if ci not in chunk_files:
                 conn.execute("DELETE FROM chunk_state WHERE book_id=? AND chunk=?", (bid, ci))
                 start = ci * CHAPTER_CHUNK_SIZE
+                _fts_delete_where(conn, "book_id=? AND chapter>=? AND chapter<?",
+                                  (bid, start, start + CHAPTER_CHUNK_SIZE))
                 conn.execute("DELETE FROM paras WHERE book_id=? AND chapter>=? AND chapter<?",
                              (bid, start, start + CHAPTER_CHUNK_SIZE))
         for ci, name in chunk_files.items():
@@ -636,6 +1105,8 @@ def _sync_search_index(books: list):
             if not isinstance(arr, list):
                 arr = []
             start = ci * CHAPTER_CHUNK_SIZE
+            _fts_delete_where(conn, "book_id=? AND chapter>=? AND chapter<?",
+                              (bid, start, start + CHAPTER_CHUNK_SIZE))
             conn.execute("DELETE FROM paras WHERE book_id=? AND chapter>=? AND chapter<?",
                          (bid, start, start + CHAPTER_CHUNK_SIZE))
             rows = []
@@ -651,10 +1122,41 @@ def _sync_search_index(books: list):
             if rows:
                 conn.executemany(
                     "INSERT OR REPLACE INTO paras (book_id, chapter, para, zh, en) VALUES (?,?,?,?,?)", rows)
+                _fts_insert_where(conn, "book_id=? AND chapter>=? AND chapter<?",
+                                  (bid, start, start + CHAPTER_CHUNK_SIZE))
             conn.execute(
                 "INSERT OR REPLACE INTO chunk_state (book_id, chunk, mtime_ns, size) VALUES (?,?,?,?)",
                 (bid, ci, st.st_mtime_ns, st.st_size))
     conn.commit()
+
+
+def _search_warmup():
+    """启动时后台预热搜索索引：老库升级建一次 FTS、并把书库章节块增量同步进索引。
+
+    大书首次可能要几秒~几十秒，放后台跑；预热期间搜索不会阻塞（已有索引直接用、没索引退逐章扫描）。
+    预热结束（包括失败）后置 `_FTS_WARMUP_DONE`，之后请求线程仍可非阻塞重试建 FTS。
+    """
+    try:
+        with _SYNC_LOCK:
+            try:
+                conn = _search_conn()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                return
+            _ensure_fts_on_conn(conn, blocking=True)
+            try:
+                with LOCK:
+                    books = []
+                    for bid in list_book_ids():
+                        try:
+                            books.append(_book_meta_for_search(bid))
+                        except Exception:  # noqa: BLE001
+                            continue
+                _sync_search_index_locked(books)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+    finally:
+        _FTS_WARMUP_DONE.set()
 
 
 def _like_pattern(term: str) -> str:
@@ -662,22 +1164,83 @@ def _like_pattern(term: str) -> str:
     return f"%{s}%"
 
 
-def _search_hits_db(conn, terms: list) -> dict:
+CHAPTER_SEARCH_HITS = 12   # 每章最多保留多少条命中（与展示上限一致）
+
+
+def _collect_hits(rows, terms: list, sql_matched: bool = False):
+    """游标流式处理命中行：每章只保留前 CHAPTER_SEARCH_HITS 条用于展示，其余只计数。
+
+    sql_matched=True（LIKE 路径）表示 SQL 的 WHERE 已经保证这些行命中，跳过大批量命中行的逐行
+    lower() 重算（单字搜索可能命中十几万行）；zh_hit/en_hit 留给展示层只为真正显示的几行计算。
+    """
+    hits = {}
+    matched = 0
+    last_key = None
+    kept = 0
+    for bid, ci, pi, zh, en in rows:
+        if sql_matched:
+            matched += 1
+        else:
+            zh_l = (zh or "").lower()
+            en_l = (en or "").lower()
+            zh_hit = all(t in zh_l for t in terms)
+            en_hit = bool(en) and all(t in en_l for t in terms)
+            if not (zh_hit or en_hit):
+                continue
+            matched += 1
+        key = (bid, ci)
+        if key != last_key:
+            last_key = key
+            kept = 0
+        if kept < CHAPTER_SEARCH_HITS:
+            if sql_matched:
+                hits.setdefault(key, []).append((pi, zh or "", en or "", None, None))
+            else:
+                hits.setdefault(key, []).append((pi, zh or "", en or "", zh_hit, en_hit))
+            kept += 1
+    return hits, matched
+
+
+def _search_hits_like(conn, terms: list, book_id: str = None):
     pats = [_like_pattern(t) for t in terms]
     zh_cond = " AND ".join("zh LIKE ? ESCAPE '!'" for _ in terms)
     en_cond = " AND ".join("en LIKE ? ESCAPE '!'" for _ in terms)
-    sql = (f"SELECT book_id, chapter, para, zh, en FROM paras "
-           f"WHERE ({zh_cond}) OR ({en_cond}) ORDER BY book_id, chapter, para")
-    rows = conn.execute(sql, pats + pats).fetchall()
-    hits = {}
-    for bid, ci, pi, zh, en in rows:
-        zh_l = (zh or "").lower()
-        en_l = (en or "").lower()
-        zh_hit = all(t in zh_l for t in terms)
-        en_hit = bool(en) and all(t in en_l for t in terms)
-        if zh_hit or en_hit:
-            hits.setdefault((bid, ci), []).append((pi, zh or "", en or "", zh_hit, en_hit))
-    return hits
+    cond = f"({zh_cond}) OR ({en_cond})"
+    params = pats + pats
+    if book_id:
+        sql = (f"SELECT book_id, chapter, para, zh, en FROM paras "
+               f"WHERE book_id = ? AND ({cond}) ORDER BY chapter, para")
+        params = [book_id] + params
+    else:
+        sql = (f"SELECT book_id, chapter, para, zh, en FROM paras "
+               f"WHERE {cond} ORDER BY book_id, chapter, para")
+    return _collect_hits(conn.execute(sql, params), terms, sql_matched=True)
+
+
+def _search_hits_fts(conn, terms: list, long_terms: list, book_id: str = None):
+    """用 FTS5 trigram 索引快速取出包含长词（≥ 3 字）的候选行，再由 Python 校验全部词。"""
+    match = " AND ".join('"' + t.replace('"', '""') + '"' for t in long_terms)
+    params = [match]
+    cond = "paras_fts MATCH ?"
+    if book_id:
+        cond += " AND p.book_id = ?"
+        params.append(book_id)
+    sql = (f"SELECT p.book_id, p.chapter, p.para, p.zh, p.en FROM paras_fts f "
+           f"JOIN paras p ON p.rowid = f.rowid WHERE {cond} "
+           f"ORDER BY p.book_id, p.chapter, p.para")
+    return _collect_hits(conn.execute(sql, params), terms, sql_matched=False)
+
+
+def _search_hits_db(conn, terms: list, book_id: str = None):
+    """返回 (hits_by_chapter, matched_rows)。有 ≥ 3 字的词且 FTS 索引可用时走 FTS5 trigram；
+    全是短词（如单字「的」、两个汉字的词）或 FTS 不可用时降级 LIKE 扫描。"""
+    long_terms = [t for t in terms if len(t) >= 3]
+    if long_terms and _fts_ready(conn):
+        try:
+            return _search_hits_fts(conn, terms, long_terms, book_id)
+        except sqlite3.Error:
+            traceback.print_exc()
+    return _search_hits_like(conn, terms, book_id)
 
 
 def _search_hits_scan(books: list, terms: list) -> dict:
@@ -699,13 +1262,14 @@ def _search_hits_scan(books: list, terms: list) -> dict:
     return hits
 
 
-def _search_build_results(books: list, terms: list, limit: int, q_ascii: bool, hits: dict):
+def _search_build_results(books: list, terms: list, limit: int, q_ascii: bool, hits: dict, matched: int = None):
     results = []
-    total = 0
+    title_total = 0
+    shown_hits = 0
 
     def add(item):
-        nonlocal total
-        total += 1
+        nonlocal title_total
+        title_total += 1
         if len(results) < limit:
             results.append(item)
 
@@ -724,9 +1288,14 @@ def _search_build_results(books: list, terms: list, limit: int, q_ascii: bool, h
                      "para_index": -1, "field": "chapter", "snippet": c_title, "snippet_zh": ""})
             per_book = 0
             for pi, zh, en, zh_hit, en_hit in hits.get((bid, ci), []):
-                total += 1
-                if len(results) >= limit or per_book >= 12:
+                shown_hits += 1
+                if len(results) >= limit or per_book >= CHAPTER_SEARCH_HITS:
                     continue
+                if zh_hit is None or en_hit is None:
+                    zh_l = (zh or "").lower()
+                    en_l = (en or "").lower()
+                    zh_hit = all(t in zh_l for t in terms)
+                    en_hit = bool(en) and all(t in en_l for t in terms)
                 per_book += 1
                 prefer_en = en_hit and (not zh_hit or q_ascii)
                 if prefer_en:
@@ -737,6 +1306,7 @@ def _search_build_results(books: list, terms: list, limit: int, q_ascii: bool, h
                     results.append({"book_id": bid, "book_title": b_title, "chapter_index": ci,
                                     "chapter_title": c_title, "para_index": pi, "field": "zh",
                                     "snippet": _make_snippet(zh, terms), "snippet_zh": ""})
+    total = title_total + (matched if matched is not None else shown_hits)
     return total, results
 
 
@@ -851,6 +1421,32 @@ def _apply_progress(book: dict) -> dict:
             if k in ent:
                 book[k] = ent[k]
     return book
+
+
+def _load_bookmarks() -> dict:
+    global BOOKMARKS
+    if BOOKMARKS is None:
+        data = None
+        try:
+            with open(BOOKMARKS_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+        BOOKMARKS = data if isinstance(data, dict) else {}
+    return BOOKMARKS
+
+
+def _save_bookmarks():
+    if BOOKMARKS is not None:
+        try:
+            _atomic_write_json(BOOKMARKS_PATH, BOOKMARKS)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+
+def _book_bookmarks(book_id: str) -> list:
+    lst = _load_bookmarks().get(book_id)
+    return [dict(x) for x in lst if isinstance(x, dict)] if isinstance(lst, list) else []
 
 
 def _evict_books(keep_id: str = ""):
@@ -1158,6 +1754,26 @@ def _norm_title(s: str) -> str:
     return re.sub(r"\s+", "", s or "").lower()
 
 
+_TITLE_NUM_RE = re.compile(r"^第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[章回节卷集部篇]\s*(.*)$")
+_TITLE_PUNCT_RE = re.compile(r"[\s:：,，.。!！?？~～\-—_·、'\"“”()（）\[\]【】]+")
+
+
+def _title_key(s: str) -> str:
+    """章节标题去重用的归一化 key：全半角统一、中文数字章号转阿拉伯数字、去空白与标点。
+
+    例：「第一章 甲」「第１章　甲」「第一回：甲！」→ 同一个 key；
+    「第3065章 上」与「第3065章 下」仍然是不同的 key（不会把上/下篇误判成重复）。
+    """
+    t = unicodedata.normalize("NFKC", s or "").strip().lower()
+    m = _TITLE_NUM_RE.match(t)
+    if m:
+        num = importer.cn_to_int(m.group(1))
+        rest = _TITLE_PUNCT_RE.sub("", m.group(2))
+        if num:
+            return f"#{num}:{rest}"
+    return _TITLE_PUNCT_RE.sub("", t)
+
+
 def _norm_para(s: str) -> str:
     return re.sub(r"\s+", "", s or "")[:80]
 
@@ -1229,6 +1845,7 @@ def create_book(title: str, source_type: str, chapters: list, author: str = "", 
         "created_at": now(), "updated_at": now(),
         "last_chapter": 0, "last_scroll": 0.0, "last_read_at": 0,
         "storage": BOOK_STORAGE_VERSION,
+        "fp_version": CHAPTER_FP_VERSION,
         "chapters": headers,
     }
     BOOKS[bid] = book
@@ -1249,7 +1866,9 @@ def _word_key(w: str) -> str:
     return k
 
 
-def _glossary_terms(glossary: str) -> list:
+@functools.lru_cache(maxsize=64)
+def _glossary_terms(glossary: str) -> tuple:
+    """术语表拆成词序列（按 glossary 文本缓存：超纲词清理时每段都会调用）。"""
     terms = []
     for line in (glossary or "").splitlines():
         if "=" not in line:
@@ -1260,8 +1879,23 @@ def _glossary_terms(glossary: str) -> list:
         toks = [_word_key(m.group(0)) for m in _TOKEN_RE.finditer(en)]
         toks = [t for t in toks if t]
         if toks:
-            terms.append(toks)
-    return terms
+            terms.append(tuple(toks))
+    return tuple(terms)
+
+
+def _at_sentence_start(text: str, pos: int) -> bool:
+    """text[pos] 是否处于句首（前面是空白或一句话的结尾标点 + 可选引号/括号）。
+
+    逐字符往回扫，避免旧写法 text[:pos].rstrip() 对每个词做一次前缀切片（O(n²)）。
+    """
+    j = pos - 1
+    while j >= 0 and text[j].isspace():
+        j -= 1
+    if j < 0:
+        return True
+    while j >= 0 and text[j] in "\"”’')]":
+        j -= 1
+    return j >= 0 and text[j] in ".!?…"
 
 
 def _analyze_en(text: str, glossary: str = ""):
@@ -1269,8 +1903,7 @@ def _analyze_en(text: str, glossary: str = ""):
     text = text or ""
     toks = []
     for m in _TOKEN_RE.finditer(text):
-        before = text[:m.start()].rstrip()
-        at_start = (before == "") or bool(re.search(r"[.!?…][\"”’')\]]*$", before))
+        at_start = _at_sentence_start(text, m.start())
         toks.append({"s": m.group(0), "start": m.start(), "end": m.end(), "at_start": at_start, "proper": False})
     for i, t in enumerate(toks):
         if not t["s"][:1].isupper():
@@ -1503,7 +2136,7 @@ def run_job(book_id: str, chapter_idxs: list, force: bool, cleanup_only: bool = 
                 plan = []
                 for idx in chapter_idxs:
                     ch = loaded[idx]
-                    need = [i for i, e in enumerate(ch.get("en") or []) if e is None]
+                    need = [i for i, e in enumerate(ch.get("en") or []) if not (isinstance(e, str) and e.strip())]
                     if need:
                         plan.append((idx, make_batches(need, ch.get("paragraphs") or [])))
                 job["total_batches"] = sum(len(b) for _, b in plan)
@@ -1804,7 +2437,34 @@ class Handler(BaseHTTPRequestHandler):
                     "status": _entry_status(ch, lang_),
                     "para_count": _entry_para_count(ch),
                 } for i, ch in enumerate(book.get("chapters", []))]
-            return self.json_out({"book": summary, "chapters": chapters, "online_job": ONLINE_JOBS.get(m.group(1))})
+                bookmarks = _book_bookmarks(m.group(1))
+            return self.json_out({"book": summary, "chapters": chapters, "bookmarks": bookmarks,
+                                  "online_job": ONLINE_JOBS.get(m.group(1))})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/failed$", path)
+        if m:
+            # 失败段落汇总：哪些章有未翻成的段落（en 为 null）各多少段
+            with LOCK:
+                book = get_book(m.group(1))
+                lang_ = book_lang(book)
+                out = []
+                total_failed = 0
+                for i, h in enumerate(book.get("chapters") or []):
+                    if _entry_status(h, lang_) != "partial":
+                        continue
+                    ch = get_chapter(book, i)
+                    paras = ch.get("paragraphs") or []
+                    en = ch.get("en") if isinstance(ch.get("en"), list) else []
+                    missing = 0
+                    for pi in range(len(paras)):
+                        e = en[pi] if pi < len(en) else None
+                        if not (isinstance(e, str) and e.strip()):
+                            missing += 1
+                    if missing:
+                        out.append({"index": i, "title": h.get("title") or f"第{i + 1}章",
+                                    "failed": missing, "total": len(paras)})
+                        total_failed += missing
+            return self.json_out({"count": len(out), "failed_paragraphs": total_failed, "chapters": out})
 
         m = re.match(r"^/api/online/job/(b[0-9a-f]+)$", path)
         if m:
@@ -1993,7 +2653,10 @@ class Handler(BaseHTTPRequestHandler):
 
             def enrich(e, count=None):
                 w = e.get("word", "")
-                info = DICT.lookup(w, exam)
+                info = info_cache.get(w)
+                if info is None:
+                    info = DICT.lookup(w, exam)
+                    info_cache[w] = info
                 v = vocab_map.get(w)
                 trans = (info.get("translation") or "").split("\n")[0][:44]
                 return {
@@ -2008,21 +2671,22 @@ class Handler(BaseHTTPRequestHandler):
 
             nowt = time.time()
             today = today_str(nowt)
+            info_cache = {}
+            all_entries = list(lookups.values())
 
-            def range_count(e, days):
-                if days is None:
+            def range_count(e, cutoff):
+                if cutoff is None:
                     return int(e.get("count") or 0)
-                cutoff = today_str(nowt - days * 86400)
                 dd = e.get("daily") if isinstance(e.get("daily"), dict) else {}
                 return sum(int(v or 0) for d, v in dd.items() if d >= cutoff)
 
             top = {}
-            for key, days in (("all", None), ("30d", 30), ("7d", 7)):
-                items = [(range_count(e, days), e) for e in lookups.values()]
+            for key, cutoff in (("all", None), ("30d", today_str(nowt - 30 * 86400)), ("7d", today_str(nowt - 7 * 86400))):
+                items = [(range_count(e, cutoff), e) for e in all_entries]
                 items = [x for x in items if x[0] > 0]
                 items.sort(key=lambda x: (-x[0], -float(x[1].get("last") or 0)))
                 top[key] = [enrich(e, cnt) for cnt, e in items[:60]]
-            recent = sorted(lookups.values(), key=lambda e: -float(e.get("last") or 0))[:30]
+            recent = sorted(all_entries, key=lambda e: -float(e.get("last") or 0))[:30]
 
             reading = st.get("reading") if isinstance(st.get("reading"), dict) else {}
             rd_total = int(reading.get("total") or 0)
@@ -2329,20 +2993,46 @@ class Handler(BaseHTTPRequestHandler):
             if not terms:
                 return self.json_out({"query": q, "total": 0, "results": []})
             q_ascii = all(ord(c) < 128 for c in q)
+            only_bid = str(body.get("book_id") or "").strip()
+            if only_bid and not re.match(r"^b[0-9a-f]{6,}$", only_bid):
+                only_bid = ""
             with LOCK:
                 books = []
                 for bid in list_book_ids():
                     try:
-                        books.append(get_book(bid))
+                        books.append(_book_meta_for_search(bid))
                     except Exception:
                         continue
-                try:
-                    _sync_search_index(books)
-                    hits = _search_hits_db(_search_conn(), terms)
-                except Exception:  # noqa: BLE001
-                    traceback.print_exc()
-                    hits = _search_hits_scan(books, terms)
-                total, results = _search_build_results(books, terms, limit, q_ascii, hits)
+            scope_books = [b for b in books if b["id"] == only_bid] if only_bid else books
+            # 索引同步 + 查询不持全局 LOCK：全文搜索是毫秒到百毫秒级的扫描，
+            # 持锁期间会阻塞翻译轮询、翻章等所有其他请求
+            try:
+                synced = _sync_search_index(books, wait=False)
+                conn = _search_conn()
+                if not synced:
+                    # 后台预热 / 另一个搜索正在同步：不干等。已有索引就直接查（可能略旧，下次搜索会补同步），
+                    # 索引还没建过（全新安装）就退回去逐章扫描（慢但结果完整）
+                    has_idx = False
+                    try:
+                        has_idx = conn.execute("SELECT 1 FROM chunk_state LIMIT 1").fetchone() is not None
+                    except sqlite3.Error:
+                        has_idx = False
+                    if not has_idx:
+                        raise RuntimeError("search index is warming up")
+                hits, matched = _search_hits_db(conn, terms, only_bid or None)
+                total, results = _search_build_results(scope_books, terms, limit, q_ascii, hits, matched)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                with LOCK:
+                    books_full = []
+                    for bid in list_book_ids():
+                        try:
+                            books_full.append(get_book(bid))
+                        except Exception:
+                            continue
+                    scope_full = [b for b in books_full if b["id"] == only_bid] if only_bid else books_full
+                    hits = _search_hits_scan(scope_full, terms)
+                    total, results = _search_build_results(scope_full, terms, limit, q_ascii, hits)
             return self.json_out({"query": q, "total": total, "results": results})
 
         if path == "/api/import_url":
@@ -2498,63 +3188,65 @@ class Handler(BaseHTTPRequestHandler):
             # 追更：给连载中的书追加新章节（粘贴文本 或 文件），自动分章并跳过已有章节
             body = self.read_json()
             bid = m.group(1)
-            incoming = []
-            files_in = body.get("files") or []
-            if files_in:
-                files = []
-                for f in files_in[:500]:
-                    name = str(f.get("name") or "未命名")
-                    rel = str(f.get("path") or "") or None
-                    try:
-                        data = base64.b64decode(f.get("data_b64") or "")
-                    except Exception:
-                        raise ValueError(f"文件 {name} 读取失败")
-                    if len(data) > 120 * 1024 * 1024:
-                        raise ValueError(f"文件 {name} 太大了")
-                    files.append((name, rel, data))
-                parsed = importer.parse_upload(files)
-                incoming.extend([c for c in parsed.get("chapters", []) if c.get("paragraphs")])
-            text = str(body.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
-            if len(text.strip()) >= 10:
-                incoming.extend([c for c in importer.split_text_into_chapters(text) if c.get("paragraphs")])
+            incoming = _parse_incoming_chapters(body)
             if not incoming:
                 raise ValueError("没有解析出新的章节内容（粘贴一段正文或选择文件）")
             with LOCK:
                 book = get_book(bid)
                 chapters = book.setdefault("chapters", [])
-                ex_titles, ex_firsts = set(), set()
+                fps_backfilled = _ensure_chapter_fps(book)
+                ex_titles, ex_fps = set(), set()
                 for ch in chapters:
-                    t = _norm_title(ch.get("title", ""))
-                    if t:
-                        ex_titles.add(t)
-                    first_ex = _entry_first_key(ch)
-                    if first_ex:
-                        ex_firsts.add(first_ex)
+                    raw_title = str(ch.get("title", "") or "").strip()
+                    # 自动生成的「第N节」（无标题正文按长度切出来的）不作为标题去重依据
+                    if raw_title and not re.match(r"^第\d+节$", raw_title):
+                        t = _title_key(raw_title)
+                        if t:
+                            ex_titles.add(t)
+                    fp_ex = _entry_fp(ch)
+                    if fp_ex:
+                        ex_fps.add(fp_ex)
                 added, skipped, added_titles = 0, 0, []
                 for c in incoming:
                     title = (c.get("title") or "").strip()[:80]
                     paras = c["paragraphs"]
-                    norm_t = _norm_title(title)
-                    first = _para_key(paras)
+                    norm_t = _title_key(title)
+                    fp = _chapter_fp(paras)
                     auto_title = bool(re.match(r"^第\d+节$", title))
-                    dup = bool(first and first in ex_firsts)
+                    dup = bool(fp and fp in ex_fps)
                     if not dup and not auto_title and norm_t and norm_t in ex_titles:
                         dup = True
                     if dup:
                         skipped += 1
                         continue
                     idx = _append_chapter(book, {"title": title or f"第{len(chapters) + 1}章", "paragraphs": paras})
-                    if norm_t:
+                    if norm_t and not auto_title:
                         ex_titles.add(norm_t)
-                    if first:
-                        ex_firsts.add(first)
+                    if fp:
+                        ex_fps.add(fp)
                     added += 1
                     added_titles.append(title or f"第{idx + 1}章")
-                if added:
+                if added or fps_backfilled:
                     save_book(book)
                 summary = book_summary(book)
             return self.json_out({"ok": True, "added": added, "skipped": skipped,
                                   "added_titles": added_titles, "book": summary})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/reimport$", path)
+        if m:
+            # 重新导入正文：用完整的新文件/文本替换整本书（不删书），
+            # 内容一致的章节带走译文，笔记 / 进度 / 生词本按章节映射到新序号
+            bid = m.group(1)
+            body = self.read_json()
+            incoming = _parse_incoming_chapters(body)
+            if not incoming:
+                raise ValueError("没有解析出章节内容（粘贴一段正文或选择文件）")
+            with LOCK:
+                book = get_book(bid)
+                info = reimport_book_content(book, incoming)
+                save_book(book)
+                summary = book_summary(book)
+            return self.json_out({"ok": True, **info, "book": summary})
 
         m = re.match(r"^/api/book/(b[0-9a-f]+)/delete$", path)
         if m:
@@ -2573,10 +3265,13 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 remove_cover_files(bid)
                 _clear_chunk_cache(bid)
+                _SEARCH_META_CACHE.pop(bid, None)
                 shutil.rmtree(_chapter_dir(bid), ignore_errors=True)
                 prog = _load_progress()
                 if prog.pop(bid, None) is not None:
                     _save_progress()
+                if _load_bookmarks().pop(bid, None) is not None:
+                    _save_bookmarks()
                 idx = _load_library_index()
                 if idx["books"].pop(bid, None) is not None:
                     _save_library_index()
@@ -2601,6 +3296,10 @@ class Handler(BaseHTTPRequestHandler):
                         idxs = [i for i, c in enumerate(chapters) if _entry_status(c, lang_) in ("done", "partial")]
                 elif mode == "remaining":
                     idxs = [i for i, c in enumerate(chapters) if _entry_status(c, lang_) != "done"]
+                elif mode == "failed":
+                    idxs = [i for i, c in enumerate(chapters) if _entry_status(c, lang_) == "partial"]
+                    if not idxs:
+                        return self.error("这本书没有失败段落需要重试")
                 elif mode == "all":
                     idxs = list(range(n))
                 elif mode == "from":
@@ -2632,6 +3331,56 @@ class Handler(BaseHTTPRequestHandler):
                 job["cancel"] = True
                 return self.json_out({"ok": True})
             return self.json_out({"ok": True, "message": "没有正在进行的任务"})
+
+        m = re.match(r"^/api/book/(b[0-9a-f]+)/bookmark$", path)
+        if m:
+            bid = m.group(1)
+            body = self.read_json()
+            action = body.get("action") or "add"
+            ent = None
+            with LOCK:
+                book = get_book(bid)
+                bm_all = _load_bookmarks()
+                bms = bm_all.get(bid)
+                if not isinstance(bms, list):
+                    bms = []
+                    bm_all[bid] = bms
+                if action == "delete":
+                    bmid = str(body.get("id") or "")
+                    before = len(bms)
+                    bms[:] = [x for x in bms if isinstance(x, dict) and x.get("id") != bmid]
+                    if len(bms) != before:
+                        _save_bookmarks()
+                    return self.json_out({"ok": True, "bookmarks": list(bms)})
+                try:
+                    chapter = int(body.get("chapter") or 0)
+                except (TypeError, ValueError):
+                    chapter = 0
+                try:
+                    para = int(body.get("para") or 0)
+                except (TypeError, ValueError):
+                    para = 0
+                n = len(book.get("chapters") or [])
+                if not n:
+                    return self.error("这本书还没有章节")
+                chapter = max(0, min(n - 1, chapter))
+                ch = get_chapter(book, chapter)
+                paras = ch.get("paragraphs") or []
+                para = max(0, min(max(0, len(paras) - 1), para))
+                for x in bms:
+                    if isinstance(x, dict) and x.get("chapter") == chapter and x.get("para") == para:
+                        return self.json_out({"ok": True, "bookmark": x, "bookmarks": list(bms), "exists": True})
+                ent = {
+                    "id": "bm" + uuid.uuid4().hex[:10],
+                    "chapter": chapter,
+                    "para": para,
+                    "title": str(ch.get("title") or f"第{chapter + 1}章")[:80],
+                    "snippet": str((paras[para] if para < len(paras) else "") or "")[:70],
+                    "created_at": now(),
+                }
+                bms.append(ent)
+                _save_bookmarks()
+            return self.json_out({"ok": True, "bookmark": ent, "bookmarks": list(bms)})
 
         m = re.match(r"^/api/book/(b[0-9a-f]+)/progress$", path)
         if m:
@@ -2899,7 +3648,7 @@ def pick_port(preferred: int) -> int:
 
 
 def main():
-    global DICT, DICT_COUNT
+    global DICT, DICT_COUNT, _FTS_WARMUP_STARTED
     args = sys.argv[1:]
     port = 8765
     for i, a in enumerate(args):
@@ -2918,6 +3667,9 @@ def main():
         DICT_COUNT = DICT.count()
     except Exception:  # noqa: BLE001
         DICT_COUNT = 0
+    # 后台预热搜索索引（FTS 首次建表 / 增量同步），不阻塞服务启动和首次搜索
+    _FTS_WARMUP_STARTED = True
+    threading.Thread(target=_search_warmup, daemon=True).start()
     port = pick_port(port)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True

@@ -194,6 +194,69 @@ def test_dict():
     check(words == ["reluctantly"], f"beyond scan skips glossary terms: {words}")
     check(dict_service.make_gloss("n. 苹果, 家伙\n[医] 苹果") == "苹果；家伙", "gloss pos strip")
     check(len(dict_service.public_exams()) == 6, "6 exams")
+    # 章节内容指纹：首段是短句时不能只看首段，否则不同章节会撞车
+    a = srv._chapter_fp(["傍晚", "甲章独有的正文内容，写长一点保证足以区分。"])
+    b = srv._chapter_fp(["傍晚", "乙章独有的正文内容，写长一点保证足以区分。"])
+    check(a and b and a != b, f"chapter fp separates same short opening: {a} {b}")
+    same = srv._chapter_fp(["傍晚", "甲章独有的正文内容，写长一点保证足以区分。"])
+    check(a == same, "chapter fp stable for same content")
+    check(srv._chapter_fp(["  傍晚\n", "甲章独有的正文内容，写长一点保证足以区分。"]) == a, "chapter fp ignores whitespace")
+    check(srv._chapter_fp([]) == "", "chapter fp empty for no paragraphs")
+    # 开头四段完全相同、结尾不同：靠尾部指纹区分
+    head4 = ["第一段内容。", "第二段内容。", "第三段内容。", "第四段内容。"]
+    c1 = srv._chapter_fp(head4 + ["甲章结尾。"])
+    c2 = srv._chapter_fp(head4 + ["乙章结尾。"])
+    check(c1 != c2, "chapter fp tail separates same head")
+    check(c1 == srv._chapter_fp(head4 + ["甲章结尾。"]), "chapter fp tail stable")
+    # 章节标题归一化：全半角 / 中文数字章号 / 标点空白差异→同一个 key；上/下篇不合并
+    k1 = srv._title_key("第一章 甲")
+    check(k1 == srv._title_key("第１章　甲") == srv._title_key("第一回：甲！") == "#1:甲", f"title key variants: {k1}")
+    check(srv._title_key("第3065章 实现愿望") == srv._title_key("第三千零六十五章 实现愿望！") == "#3065:实现愿望", "title key cn numerals")
+    check(srv._title_key("第3065章 上") != srv._title_key("第3065章 下"), "title key keeps shang/xia distinct")
+    check(srv._title_key("序章") != srv._title_key("楔子"), "title key non-numbered")
+    # 句首判断（专有名词规则用）：与旧的前缀正则逻辑一致（含引号/括号结尾的句子）
+    sample = 'He said, "hello." Lin Feng nodded (yes!) Then Tom ran.'
+    check(srv._at_sentence_start(sample, 0) is True, "sentence start at 0")
+    check(srv._at_sentence_start(sample, sample.index("Lin")) is True, "sentence start after quote")
+    check(srv._at_sentence_start(sample, sample.index("Feng")) is False, "not sentence start mid-name")
+    check(srv._at_sentence_start(sample, sample.index("Then")) is True, "sentence start after paren")
+    check(srv._at_sentence_start(sample, sample.index("hello")) is False, "not sentence start inside quote")
+    toks, _keys, _ig = srv._analyze_en('Lin Feng went home. "Why?" She asked.')
+    flags = {t["s"]: (t["at_start"], t["proper"]) for t in toks}
+    check(flags["Lin"] == (True, True) and flags["Feng"] == (False, True)
+          and flags["Why"] == (False, True) and flags["She"] == (True, False), f"analyze_en proper flags: {flags}")
+    # 搜索索引：FTS 不可用时降级 LIKE；FTS 可用时与 LIKE 结果一致
+    import sqlite3
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE paras (book_id TEXT, chapter INTEGER, para INTEGER, zh TEXT, en TEXT)")
+    c.execute("CREATE TABLE search_meta (key TEXT PRIMARY KEY, value TEXT)")
+    c.execute("INSERT INTO search_meta VALUES ('fts', 'none')")
+    c.executemany("INSERT INTO paras VALUES (?,?,?,?,?)", [
+        ("b1", 0, 0, "四合院的故事", "The courtyard story"),
+        ("b1", 1, 0, "另一个章节", "another chapter")])
+    h, n = srv._search_hits_db(c, ["courtyard"])
+    check(n == 1 and ("b1", 0) in h, f"search falls back to LIKE when fts disabled: {n}")
+    h, n = srv._search_hits_db(c, ["四合院"])
+    check(n == 1, "search fallback works for short zh term")
+    c.close()
+    try:
+        c2 = sqlite3.connect(":memory:")
+        c2.execute("CREATE TABLE paras (book_id TEXT NOT NULL, chapter INTEGER NOT NULL, para INTEGER NOT NULL, zh TEXT NOT NULL, en TEXT NOT NULL DEFAULT '', PRIMARY KEY (book_id, chapter, para))")
+        c2.execute("CREATE TABLE search_meta (key TEXT PRIMARY KEY, value TEXT)")
+        c2.execute("INSERT INTO search_meta VALUES ('fts', 'trigram')")
+        c2.execute("CREATE VIRTUAL TABLE paras_fts USING fts5(zh, en, content='paras', content_rowid='rowid', tokenize='trigram')")
+        c2.executemany("INSERT INTO paras VALUES (?,?,?,?,?)", [
+            ("b1", 0, 0, "四合院的故事", "The courtyard story"),
+            ("b1", 1, 0, "另一个章节", "another chapter")])
+        c2.execute("INSERT INTO paras_fts(rowid, zh, en) SELECT rowid, zh, en FROM paras")
+        h1, n1 = srv._search_hits_db(c2, ["courtyard"])
+        h2, n2 = srv._search_hits_like(c2, ["courtyard"])
+        check(n1 == n2 == 1 and set(h1.keys()) == set(h2.keys()), f"fts and like agree: {n1}/{n2}")
+        h3, n3 = srv._search_hits_db(c2, ["四合院", "院"])
+        check(n3 == 1, f"fts path with long+short terms: {n3}")
+        c2.close()
+    except sqlite3.OperationalError:
+        pass  # 老版本 SQLite 没有 trigram tokenizer，自动跳过
 
 
 if __name__ == "__main__":
